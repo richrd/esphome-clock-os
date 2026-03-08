@@ -265,7 +265,7 @@
         bool collided_with_wall = false;
         // Check for wall collisions
         if (new_x < 0 || new_x >= max_x || new_y < 0 || new_y >= max_y) {
-            if (id(clockos_global_game_snake_speed)) {
+            if (id(clockos_global_game_snake_walls)) {
                 // Collided with wall - game over
                 collided_with_wall = true;
                 reset_game();

@@ -19,10 +19,12 @@ graphical_display_menu:
                     - display_menu.hide: clockos_menu_main
                     - display.page.show: clockos_page_demo_bunny_wiggle
 
-animation:
-  - file: "clockos/packages/demos/bunny_wiggle/bunny_wiggle_01.gif"
+image:
+  - platform: animation
+    file: "clockos/packages/demos/bunny_wiggle/bunny_wiggle_01.gif"
     id: animation_bunnywiggle_01
     type: BINARY
-  - file: "clockos/packages/demos/bunny_wiggle/bunny_wiggle_02.gif"
+  - platform: animation
+    file: "clockos/packages/demos/bunny_wiggle/bunny_wiggle_02.gif"
     id: animation_bunnywiggle_02
     type: BINARY

@@ -21,8 +21,7 @@ graphical_display_menu:
 
 # Image assets
 image:
-  defaults:
+  - platform: file
     type: BINARY
-  images:
-    - file: clockos/packages/demos/doodles/cat_doodle.png
-      id: image_doodle_01
+    file: clockos/packages/demos/doodles/cat_doodle.png
+    id: image_doodle_01

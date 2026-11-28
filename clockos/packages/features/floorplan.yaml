@@ -28,8 +28,7 @@ graphical_display_menu:
 
 # Image assets
 image:
-  defaults:
+  - platform: file
     type: BINARY
-  images:
-    - file: clockos/images/floorplan.png
-      id: image_floorplan
+    file: clockos/images/floorplan.png
+    id: image_floorplan

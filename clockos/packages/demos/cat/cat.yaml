@@ -23,26 +23,27 @@ graphical_display_menu:
 
 # Image assets
 image:
-  defaults:
+  - platform: file
     type: BINARY
-  images:
-    - file: clockos/packages/demos/cat/sprites/cat_sitting.png
-      id: image_cat_sitting_01
-
-
-animation:
-  - file: "clockos/packages/demos/cat/sprites/ball.gif"
+    file: clockos/packages/demos/cat/sprites/cat_sitting.png
+    id: image_cat_sitting_01
+  - platform: animation
+    type: BINARY
+    file: clockos/packages/demos/cat/sprites/ball.gif
     id: animation_cat_ball
+  - platform: animation
     type: BINARY
-  - file: "clockos/packages/demos/cat/sprites/cat_walking_left.gif"
+    file: clockos/packages/demos/cat/sprites/cat_walking_left.gif
     id: animation_cat_walk_left
+  - platform: animation
     type: BINARY
-  - file: "clockos/packages/demos/cat/sprites/cat_walking_right.gif"
+    file: clockos/packages/demos/cat/sprites/cat_walking_right.gif
     id: animation_cat_walk_right
+  - platform: animation
     type: BINARY
-  - file: "clockos/packages/demos/cat/sprites/cat_sleeping.gif"
+    file: clockos/packages/demos/cat/sprites/cat_sleeping.gif
     id: animation_cat_sleeping
+  - platform: animation
     type: BINARY
-  - file: "clockos/packages/demos/cat/sprites/cat_tail.gif"
+    file: clockos/packages/demos/cat/sprites/cat_tail.gif
     id: animation_cat_tail
-    type: BINARY

@@ -50,6 +50,10 @@ script:
       - button.press: clockos_feature_system_button_factory_reset
       - button.press: clockos_button_restart
 
+# QR code for project page link
+qr_code:
+  - id: clockos_qr_project_page
+    value: github.com/richrd/esphome-clock-os
 
 graphical_display_menu:
   id: clockos_menu_main

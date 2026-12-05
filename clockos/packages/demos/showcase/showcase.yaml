@@ -1,0 +1,60 @@
+
+graphical_display_menu:
+  id: clockos_menu_main
+  items:
+    - id: !extend clockos_menu_submenu_games
+      items:
+        - id: !extend clockos_menu_submenu_demos
+          items:
+            - type: command
+              text: ' Showcase '
+              on_value:
+                then:
+                    - display_menu.hide: clockos_menu_main
+                    - lambda: 'id(clockos_global_game_autoplay) = true;'
+                    - script.execute: clockos_script_demo_showcase_run
+                    - lambda: 'id(clockos_global_knob_press_handled) = true;'
+
+binary_sensor:
+  - platform: gpio
+    id: !extend clockos_select_button
+    on_press:
+      # Handle knob button press for menu navigation
+      then:
+        - logger.log: "Showcase knob pressed"
+        - if:
+            condition:
+              lambda: 'return !id(clockos_global_knob_press_handled);'
+            then:
+              - script.stop: clockos_script_demo_showcase_run
+              - lambda: 'id(clockos_global_knob_press_handled) = false;'
+
+
+# Handle showcase looping
+script:
+  - id: clockos_script_demo_showcase_run
+    then:
+      - display.page.show: clockos_page_demo_dvd_screen_saver
+      - delay: 8s
+      - display.page.show: clockos_page_game_breakout
+      - delay: 8s
+      - display.page.show: clockos_page_game_snake
+      - delay: 8s
+      - display.page.show: clockos_page_demo_cat
+      - delay: 8s
+      - display.page.show: clockos_page_demo_tokyo_bunny
+      - delay: 8s
+      - display.page.show: clockos_page_demo_bunny_wiggle
+      - delay: 8s
+      - display.page.show: clockos_page_analog_clock
+      - delay: 8s
+      - script.execute: clockos_script_demo_showcase_run_repeat
+
+  - id: clockos_script_demo_showcase_run_repeat
+    then:
+      - delay: 1s
+      - if:
+          condition:
+            lambda: 'return !id(clockos_global_knob_pressed);'
+          then:
+            - script.execute: clockos_script_demo_showcase_run

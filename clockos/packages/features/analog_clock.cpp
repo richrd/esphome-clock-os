@@ -10,7 +10,7 @@
     it.fill(COLOR_OFF);
 
     // Analog clock parameters
-    int clock_radius = 25; // You can adjust this value for clock size
+    int clock_radius = 30; // You can adjust this value for clock size
     int center_x = screen_w / 2;
     int center_y = screen_h / 2; // Adjusted to fit below digital time
 

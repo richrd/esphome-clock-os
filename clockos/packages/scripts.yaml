@@ -23,9 +23,10 @@ script:
     - lambda: 'id(clockos_global_knob_press_handled) = false;'
     - display_menu.show: clockos_menu_main
 
-  # Navigate back to the main menu
+  # Navigate back to the main page
   - id: clockos_script_back_to_main_page
     then:
     - lambda: 'ESP_LOGW("script", "Back to main page");'
+    - lambda: 'id(clockos_global_knob_press_handled) = false;'
     - display_menu.hide: clockos_menu_main
     - display.page.show: clockos_page_main

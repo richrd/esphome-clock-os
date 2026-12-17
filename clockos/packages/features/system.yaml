@@ -1,9 +1,17 @@
+substitutions:
+  # Number of log lines kept in memory for the Logs page.
+  # Override in a device config to change it per board.
+  clockos_system_log_max_lines: "100"
+
 globals:
   # Keep track of Wi-Fi state
   - id: clockos_global_wifi_enabled
     type: bool
     initial_value: 'true'
     restore_value: yes
+  - id: clockos_global_system_log_lines
+    type: std::vector<std::string>
+    restore_value: no
 
 # Enable or disable Wi-Fi on boot based on persisted global
 esphome:
@@ -27,7 +35,39 @@ display:
         lambda: !include "system.cpp"
       - id: clockos_page_feature_system_info
         lambda: !include "system_info.cpp"
+      - id: clockos_page_feature_system_log
+        lambda: !include "system_log.cpp"
 
+logger:
+  on_message:
+    then:
+      - lambda: |-
+          const size_t max_lines = ${clockos_system_log_max_lines};
+          const size_t max_chars = 200;
+
+          // Build the cleaned line in a stack buffer first, so each stored
+          // line only allocates as much memory as its actual length
+          char buf[max_chars];
+          size_t len = 0;
+
+          // Strip escape sequences
+          bool in_escape = false;
+          for (const char *p = message; *p != '\0' && len < max_chars; ++p) {
+            char c = *p;
+            if (c == '\033') {
+              in_escape = true;
+            } else if (in_escape) {
+              if (c == 'm') in_escape = false;
+            } else if (c >= 32 && c <= 126) {
+              buf[len++] = c;
+            }
+          }
+
+          auto &lines = id(clockos_global_system_log_lines);
+          lines.emplace_back(buf, len);  // allocates exactly len bytes
+          while (lines.size() > max_lines) {
+            lines.erase(lines.begin());
+          }
 
 # Factory reset switch
 switch:
@@ -83,6 +123,13 @@ graphical_display_menu:
                   else:
                     - lambda: 'id(clockos_global_wifi_enabled) = true;'
                     - wifi.enable
+        - type: command
+          text: ' Logs '
+          on_value:
+            then:
+                - display_menu.hide: clockos_menu_main
+                - lambda: 'id(clockos_global_knob_press_handled) = true;'
+                - display.page.show: clockos_page_feature_system_log
         - type: command
           text: ' Info '
           on_value:

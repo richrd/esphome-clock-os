@@ -27,6 +27,16 @@ globals:
     type: bool
     initial_value: 'false'
 
+  # Optional joystick state, normalized to roughly [-1, 1] with 0 = centered.
+  # Written by joystick.yaml when a joystick is present; stays 0 on devices
+  # without one, so apps can read these unconditionally.
+  - id: clockos_global_joystick_x
+    type: float
+    initial_value: '0.0'
+  - id: clockos_global_joystick_y
+    type: float
+    initial_value: '0.0'
+
   # Screen brightness
   - id: clockos_global_display_brightness
     type: int

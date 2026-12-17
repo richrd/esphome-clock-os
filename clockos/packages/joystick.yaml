@@ -10,7 +10,21 @@ sensor:
     internal: true
     update_interval: .1s
     filters:
-      - lambda: return (x - 0.14 - 1.5) * (2.0/3.0);
+      # - lambda: return (x - 0.14 - 1.5) * (2.0/3.0);
+      - lambda:
+          const float min_value = 0;
+          const float middle_value = 1.63;
+          const float max_value = 2.62; 
+          if (x < middle_value) {
+            return -(1 - x / middle_value);
+          } else {
+            return (x - middle_value) / (max_value - middle_value);
+          }
+    on_value:
+      # Publish the normalized value so apps can read id(clockos_global_joystick_x)
+      then:
+        - lambda: 'id(clockos_global_joystick_x) = x;'
+
 
   - platform: adc
     attenuation: 12dB
@@ -20,10 +34,21 @@ sensor:
     internal: true
     update_interval: .1s
     filters:
-      - lambda: return (x - 0.14 - 1.5) * (2.0/3.0);
+      # - lambda: return (x - 0.14 - 1.5) * (2.0/3.0);
+      - lambda:
+          const float min_value = 0;
+          const float middle_value = 1.67;
+          const float max_value = 2.64;
+          if (x < middle_value) {
+            return -(1 - x / middle_value);
+          } else {
+            return (x - middle_value) / (max_value - middle_value);
+          }
 
     on_value:
       then:
+        # Publish the normalized value so apps can read id(clockos_global_joystick_y)
+        - lambda: 'id(clockos_global_joystick_y) = x;'
         - if:
             condition:
               lambda: 'return x < -0.2;'

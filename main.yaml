@@ -82,6 +82,6 @@ packages:
   - !include clockos/packages/demos/text_input/text_input.yaml
   - !include clockos/packages/demos/showcase/showcase.yaml
 
+  - !include clockos/packages/demos/pxl_paint/pxl_paint.yaml
   # Uncomment if you have a joystick enabled
   # - !include clockos/packages/demos/joystick_test/joystick_test.yaml
-  # - !include clockos/packages/demos/pxl_paint/pxl_paint.yaml

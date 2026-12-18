@@ -7,8 +7,10 @@
     //   * Double-click -> exit to clock (handled globally in hardware.yaml)
     //
     // A right-edge toolbar lists the tools; the selected one is highlighted.
+    // It scrolls when there are more tools than fit, keeping the selection in
+    // view (small marks on the divider show hidden tools above/below).
     //   TOOLBAR context: rotate scrolls tools, press selects a drawing tool
-    //       (enter CANVAS) or fires an instant action (Life/Sand/Clear).
+    //       (enter CANVAS) or fires an instant action (Life/Sand/Clear/Invert).
     //   CANVAS context:  rotate performs the selected tool, press returns to
     //       the toolbar.
     //
@@ -27,6 +29,8 @@
     const int screen_h  = 64;
     const int toolbar_w = 10;                    // right-edge tool strip
     const int canvas_w  = screen_w - toolbar_w;  // drawable width (118)
+    const int toolbar_row_h  = 9;                        // readable tool-row height
+    const int toolbar_visible = screen_h / toolbar_row_h;  // tool rows that fit (7)
 
     // ---- Tools ----
     enum Tool {
@@ -37,12 +41,13 @@
         TOOL_LIFE,        // press: toggle Game of Life
         TOOL_SAND,        // press: toggle falling sand
         TOOL_CLEAR,       // press: clear the canvas
+        TOOL_INVERT,      // press: invert the whole canvas
         TOOL_COUNT
     };
     const int LAST_CONTINUOUS_TOOL = TOOL_ERASE;  // tools <= this enter CANVAS
-    static const char tool_labels[TOOL_COUNT] = { 'X', 'Y', 'P', 'E', 'L', 'S', 'C' };
+    static const char tool_labels[TOOL_COUNT] = { 'X', 'Y', 'P', 'E', 'L', 'S', 'C', 'I' };
     static const char *tool_names[TOOL_COUNT] = {
-        "Move X", "Move Y", "Pen", "Erase", "Life", "Sand", "Clear"
+        "Move X", "Move Y", "Pen", "Erase", "Life", "Sand", "Clear", "Invert"
     };
 
     // ---- Persistent state ----
@@ -53,6 +58,7 @@
     static bool in_toolbar = true;         // start by choosing a tool
     static bool sim_life_enabled = false;
     static bool sim_sand_enabled = false;
+    static int  toolbar_scroll   = 0;      // first tool shown in the strip
 
     static bool pixels[screen_w * screen_h] = {};
     static bool next_pixels[screen_w * screen_h] = {};
@@ -97,9 +103,11 @@
 
     auto draw_toolbar = [&]() {
         it.line(canvas_w, 0, canvas_w, screen_h - 1, COLOR_ON);  // divider
-        const int row_h = screen_h / TOOL_COUNT;                 // 9px per row
-        for (int t = 0; t < TOOL_COUNT; ++t) {
-            const int ty = t * row_h;
+        const int row_h = toolbar_row_h;
+        int last = toolbar_scroll + toolbar_visible;
+        if (last > TOOL_COUNT) last = TOOL_COUNT;
+        for (int t = toolbar_scroll; t < last; ++t) {
+            const int ty = (t - toolbar_scroll) * row_h;        // row's screen position
             const bool sel = (t == selected_tool);
             if (sel) {
                 // Filled highlight when the toolbar has focus, outline when the
@@ -114,6 +122,9 @@
                 it.filled_rectangle(canvas_w + 1, ty + 1, 2, 2, col);
             }
         }
+        // Marks on the divider when tools are hidden above / below the window
+        if (toolbar_scroll > 0) it.filled_rectangle(canvas_w, 0, 2, 2, COLOR_ON);
+        if (last < TOOL_COUNT)  it.filled_rectangle(canvas_w, screen_h - 2, 2, 2, COLOR_ON);
     };
 
     auto move_cursor_axis = [&](int axis, int amount, int paint_mode) {
@@ -259,6 +270,12 @@
             } else if (selected_tool == TOOL_CLEAR) {
                 memset(pixels, 0, sizeof(pixels));
                 memset(next_pixels, 0, sizeof(next_pixels));
+            } else if (selected_tool == TOOL_INVERT) {
+                for (int py = 0; py < screen_h; ++py)
+                    for (int px = 0; px < canvas_w; ++px) {
+                        int idx = py * screen_w + px;
+                        pixels[idx] = !pixels[idx];
+                    }
             }
         }
     } else {  // CANVAS context
@@ -285,6 +302,21 @@
     }
     bool show_tooltip = (now < tooltip_deadline_ms);
 
+    // ---- Toolbar scrolling ----
+    // Keep the selected tool in view; the strip scrolls only when there are
+    // more tools than fit at a readable row height.
+    if (TOOL_COUNT <= toolbar_visible) {
+        toolbar_scroll = 0;
+    } else {
+        if (selected_tool < toolbar_scroll)
+            toolbar_scroll = selected_tool;
+        else if (selected_tool >= toolbar_scroll + toolbar_visible)
+            toolbar_scroll = selected_tool - toolbar_visible + 1;
+        if (toolbar_scroll < 0) toolbar_scroll = 0;
+        if (toolbar_scroll > TOOL_COUNT - toolbar_visible)
+            toolbar_scroll = TOOL_COUNT - toolbar_visible;
+    }
+
     // ---- Simulations ----
     if (sim_sand_enabled) simulate_falling_sand_step();
     if (sim_life_enabled) simulate_game_of_life_step();
@@ -299,7 +331,7 @@
         const int th = 11;
         int tw = (int) strlen(name) * 6 + 5;
         int bx = canvas_w - tw;                         // right edge meets the divider
-        int by = selected_tool * (screen_h / TOOL_COUNT);
+        int by = (selected_tool - toolbar_scroll) * toolbar_row_h;
         if (by + th > screen_h) by = screen_h - th;
         if (bx < 0) bx = 0;
         it.filled_rectangle(bx, by, tw, th, COLOR_OFF); // clear behind the label

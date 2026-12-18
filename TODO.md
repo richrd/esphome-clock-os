@@ -19,7 +19,7 @@
 - [X] Show wifi on/off state on main screen
 - [X] Store wifi on/off state in globals and restore on boot
 - [X] Move features into their own subfolders
-- [ ] Add invert image tool to Pixel paint
+- [X] Add invert image tool to Pixel paint
 - [ ] Add WiFi SSID and MAC to System > Status
 - [ ] Move WiFi on/off to Settings
 - [ ] Rename "Info" to "About" in System

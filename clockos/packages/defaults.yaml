@@ -47,3 +47,6 @@ packages:
   - !include demos/showcase/showcase.yaml
   - !include demos/pxl_paint/pxl_paint.yaml
   # - !include demos/joystick_test/joystick_test.yaml  # needs joystick (above)
+
+  # Tools
+  - !include features/calc/calc.yaml

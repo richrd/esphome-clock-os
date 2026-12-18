@@ -1,0 +1,18 @@
+display:
+  - id: !extend clockos_display
+    pages:
+      - id: clockos_page_app_calc
+        lambda: !include "calc.cpp"
+
+graphical_display_menu:
+  id: clockos_menu_main
+  items:
+    - id: !extend clockos_menu_submenu_tools
+      items:
+        - type: command
+          text: ' Calc '
+          on_value:
+            then:
+                - display_menu.hide: clockos_menu_main
+                - lambda: 'id(clockos_global_knob_press_handled) = true;'
+                - display.page.show: clockos_page_app_calc

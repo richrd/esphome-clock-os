@@ -2,13 +2,19 @@ substitutions:
   # General configuration
   # Set your device settings here according to your hardware
   clockos_device_name: esp32-c3-mini-2
-  clockos_board: esp32-c3-devkitm-1
+  clockos_variant: esp32c3
   clockos_framework_type: esp-idf
   clockos_device_friendly_name: "ClockOS"
   clockos_fallback_hotspot_name: "ClockOS Fallback Hotspot"
   clockos_ota_password: !secret clockos_ota_password
   clockos_display_platform: ssd1306_i2c
   clockos_display_model: "SSD1306 128x64"
+
+  # WiFi
+  clockos_wifi_primary_ssid: !secret wifi_ssid
+  clockos_wifi_primary_password: !secret wifi_password
+  clockos_wifi_secondary_ssid: !secret wifi_fallback_ssid
+  clockos_wifi_secondary_password: !secret wifi_fallback_password
 
   # GPIO pins
   # Set which GPIO pins you are using for the hardware components

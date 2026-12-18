@@ -85,14 +85,43 @@
       }
       it.printf(0, -10, id(clockos_font_xxl), "%02d:%02d", hour, minute);
 
-      // Show raw sunrise time
       int small_text_y = 31;
-      draw_sun(0, small_text_y+2);
-      if (id(clockos_sensor_sunrise_time).has_state()) {
-        std::string sunrise = id(clockos_sensor_sunrise_time).state.c_str();
-        it.printf(14, small_text_y, id(clockos_font_sm), "%s", sunrise.c_str());
+
+      // A running/paused/ringing countdown timer takes the sunrise slot
+      // (state: 0 idle, 1 running, 2 paused, 3 ringing; see globals.yaml)
+      int timer_state = id(clockos_global_timer_state);
+      if (timer_state != 0) {
+        uint32_t left_ms = 0;
+        if (timer_state == 1) {
+          int32_t left = (int32_t)(id(clockos_global_timer_end_ms) - millis());
+          left_ms = left > 0 ? left : 0;
+        } else if (timer_state == 2) {
+          left_ms = id(clockos_global_timer_remaining_ms);
+        }
+        uint32_t left_s = (left_ms + 999) / 1000;
+
+        // Hourglass icon
+        int hx = 1;
+        int hy = small_text_y + 2;
+        it.line(hx, hy, hx + 8, hy);
+        it.line(hx, hy + 10, hx + 8, hy + 10);
+        it.line(hx + 1, hy + 1, hx + 7, hy + 9);
+        it.line(hx + 7, hy + 1, hx + 1, hy + 9);
+        it.filled_triangle(hx + 2, hy + 1, hx + 6, hy + 1, hx + 4, hy + 4);
+
+        // Blink while paused
+        if (timer_state != 2 || (millis() / 500) % 2 == 0) {
+          it.printf(14, small_text_y, id(clockos_font_sm), "%02u:%02u", (unsigned) (left_s / 60), (unsigned) (left_s % 60));
+        }
       } else {
-        it.print(14, small_text_y, id(clockos_font_sm), "--:--");
+        // Show raw sunrise time
+        draw_sun(0, small_text_y+2);
+        if (id(clockos_sensor_sunrise_time).has_state()) {
+          std::string sunrise = id(clockos_sensor_sunrise_time).state.c_str();
+          it.printf(14, small_text_y, id(clockos_font_sm), "%s", sunrise.c_str());
+        } else {
+          it.print(14, small_text_y, id(clockos_font_sm), "--:--");
+        }
       }
 
       // Show temperature & humidity

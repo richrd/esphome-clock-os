@@ -1,0 +1,122 @@
+# Clock > Timer: a countdown timer that keeps running in the background.
+#
+# The run state lives in core globals (clockos_global_timer_*, see globals.yaml)
+# so clock faces can show a running timer. This package owns the page, the
+# background tick that detects the deadline, and the ringing pattern.
+
+globals:
+  # Last duration set by the user, in seconds (restored on boot)
+  - id: clockos_global_feature_timer_duration_s
+    type: int
+    initial_value: '300'
+    restore_value: yes
+
+  # millis() when ringing started, and which 2 s ring cycle last beeped
+  - id: clockos_global_feature_timer_ring_start_ms
+    type: uint32_t
+    initial_value: '0'
+  - id: clockos_global_feature_timer_ring_cycle
+    type: int
+    initial_value: '-1'
+
+
+display:
+  - id: !extend clockos_display
+    pages:
+      - id: clockos_page_app_timer
+        lambda: !include "timer.cpp"
+
+
+graphical_display_menu:
+  id: clockos_menu_main
+  items:
+    - id: !extend clockos_menu_submenu_clock
+      items:
+        - type: command
+          text: ' Timer '
+          on_value:
+            then:
+                - display_menu.hide: clockos_menu_main
+                - lambda: 'id(clockos_global_knob_press_handled) = true;'
+                - display.page.show: clockos_page_app_timer
+
+
+# Background tick: runs whichever page is showing.
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          const uint32_t now = millis();
+          int &state = id(clockos_global_timer_state);
+
+          // Running -> ringing once the deadline passes. The signed difference
+          // stays correct across a millis() rollover.
+          if (state == 1 && (int32_t)(now - id(clockos_global_timer_end_ms)) >= 0) {
+            state = 3;
+            id(clockos_global_feature_timer_ring_start_ms) = now;
+            id(clockos_global_feature_timer_ring_cycle) = -1;
+            id(clockos_script_feature_timer_show_ringing).execute();
+          }
+
+          if (state != 3) {
+            return;
+          }
+
+          // Give up after a minute so a forgotten timer doesn't ring forever
+          const uint32_t t = now - id(clockos_global_feature_timer_ring_start_ms);
+          if (t >= 60000) {
+            id(clockos_script_feature_timer_dismiss).execute();
+            return;
+          }
+
+          // Every 2 s: one beep burst, and two rumble pulses in the first second
+          const int cycle = t / 2000;
+          const uint32_t phase = t % 2000;
+          if (cycle != id(clockos_global_feature_timer_ring_cycle)) {
+            id(clockos_global_feature_timer_ring_cycle) = cycle;
+            if (id(clockos_global_sound_enabled)) {
+              id(clockos_rtttl_player).play("timer:d=16,o=6,b=200:c7,p,c7,p,c7,p,c7");
+            }
+          }
+          const bool rumble = id(clockos_global_rumble_enabled)
+                              && phase < 1000 && (phase % 500) < 250;
+          if (rumble != id(clockos_output_rumble).state) {
+            if (rumble) {
+              id(clockos_output_rumble).turn_on();
+            } else {
+              id(clockos_output_rumble).turn_off();
+            }
+          }
+
+
+script:
+  # Bring the timer page to the front when it starts ringing, from any page
+  - id: clockos_script_feature_timer_show_ringing
+    then:
+      - script.execute: clockos_script_update_last_activity
+      - display_menu.hide: clockos_menu_main
+      - lambda: |-
+          // The timer page handles the knob from here; drop any stale input
+          id(clockos_global_knob_press_handled) = true;
+          id(clockos_global_knob_pressed) = false;
+          id(clockos_global_knob_direction) = 0;
+      - display.page.show: clockos_page_app_timer
+
+  # Stop ringing and return the timer to idle (the set duration is kept)
+  - id: clockos_script_feature_timer_dismiss
+    then:
+      - lambda: |-
+          if (id(clockos_global_timer_state) == 3) {
+            id(clockos_global_timer_state) = 0;
+            id(clockos_rtttl_player).stop();
+            id(clockos_output_rumble).turn_off();
+          }
+
+
+# Double-clicking away (back to the clock) also silences a ringing timer.
+# A single press or knob turn is handled on the timer page itself.
+binary_sensor:
+  - platform: gpio
+    id: !extend clockos_select_button
+    on_double_click:
+      - script.execute: clockos_script_feature_timer_dismiss

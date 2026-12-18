@@ -27,6 +27,7 @@ packages:
   - !include features/boot_screen/boot_screen.yaml
   - !include features/alarm/alarm.yaml
   - !include features/stopwatch/stopwatch.yaml
+  - !include features/timer/timer.yaml
   - !include features/floorplan/floorplan.yaml
   - !include features/sounds/sounds.yaml
   - !include features/system/system.yaml

@@ -30,7 +30,7 @@ Here are the hardware components used, the required ones are marked with a check
 ClockOS is built on the ESPHome platform.
 
 ## Features
-- Clock, alarm and stopwatch
+- Clock, alarm, stopwatch and countdown timer
 - Games (Breakout and Snake)
 - Demos (examples of what can be done with graphics)
 - Floorplan (for controlling entities in the house)
@@ -48,7 +48,8 @@ The default screen is the Clock, and clicking the encoder opens the main menu, b
     │   │   ├── Alarm [OFF]
     │   │   ├── Hour [9.0]
     │   │   └── Minute [30.0]
-    │   └── Stopwatch
+    │   ├── Stopwatch
+    │   └── Timer
     ├── Games ⏵
     │   ├── Autoplay [OFF]
     │   └── Demos ⏵

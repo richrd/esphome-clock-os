@@ -37,6 +37,22 @@ globals:
     type: float
     initial_value: '0.0'
 
+  # Countdown timer state, written by features/timer. Lives in core so clock
+  # faces can show a running timer without depending on the timer package;
+  # it stays idle (0) on builds without the timer.
+  # 0 = idle, 1 = running, 2 = paused, 3 = ringing
+  - id: clockos_global_timer_state
+    type: int
+    initial_value: '0'
+  # millis() deadline while running
+  - id: clockos_global_timer_end_ms
+    type: uint32_t
+    initial_value: '0'
+  # Time left while paused
+  - id: clockos_global_timer_remaining_ms
+    type: uint32_t
+    initial_value: '0'
+
   # Screen brightness
   - id: clockos_global_display_brightness
     type: int

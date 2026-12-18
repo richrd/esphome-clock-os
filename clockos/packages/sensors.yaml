@@ -2,17 +2,6 @@
 # Sensors
 ################################################################
 text_sensor:
-  # Internal Sensors
-  - platform: version
-    name: ESPHome Version
-    id: clockos_esphome_version
-
-  - platform: wifi_info
-    ip_address:
-      name: IP Address
-      id: clockos_ip_address
-
-
   # Home Assistant Sensors
   - platform: homeassistant
     entity_id: sensor.local_sunrise
@@ -35,18 +24,6 @@ sensor:
     internal: true
     update_interval: 2s
     id: clockos_sensor_wifi_rssi
-
-  - platform: uptime
-    name: Uptime Sensor
-    id: clockos_sensor_uptime
-
-  - platform: template
-    name: Free Memory
-    id: clockos_sensor_free_memory
-    lambda: |-
-      return heap_caps_get_free_size(MALLOC_CAP_8BIT);
-    update_interval: 60s
-    unit_of_measurement: "bytes"
 
   - platform: homeassistant
     id: clockos_ha_temperature

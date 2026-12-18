@@ -28,6 +28,44 @@ esphome:
             - lambda: 'ESP_LOGI("system", "Disabling Wi-Fi on boot as per persisted setting");'
             - wifi.disable
 
+# Sensors shown on the System > Status screen
+text_sensor:
+  - platform: version
+    name: ESPHome Version
+    id: clockos_esphome_version
+
+  - platform: wifi_info
+    ip_address:
+      name: IP Address
+      id: clockos_ip_address
+    ssid:
+      name: SSID
+      id: clockos_wifi_ssid
+    mac_address:
+      name: MAC Address
+      id: clockos_wifi_mac
+    bssid:
+      name: BSSID
+      id: clockos_wifi_bssid
+
+sensor:
+  - platform: uptime
+    name: Uptime Sensor
+    id: clockos_sensor_uptime
+
+  - platform: template
+    name: Free Memory
+    id: clockos_sensor_free_memory
+    lambda: |-
+      return heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    update_interval: 60s
+    unit_of_measurement: "bytes"
+
+  - platform: internal_temperature
+    name: Internal Temperature
+    id: clockos_sensor_internal_temp
+    update_interval: 60s
+
 display:
   - id: !extend clockos_display
     pages:

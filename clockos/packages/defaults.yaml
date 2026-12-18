@@ -1,0 +1,49 @@
+# Default ClockOS package set.
+#
+# This bundles every package a standard build loads. Board configs (e.g.
+# main.yaml) include just this file plus their own substitutions, so the
+# package list lives in one place. Include paths are relative to this file's
+# directory (clockos/packages/).
+packages:
+  # Core
+  - !include globals.yaml
+  - !include core.yaml
+  - !include scripts.yaml
+  - !include hardware.yaml
+  - !include graphics.yaml
+  - !include sensors.yaml
+  - !include menu.yaml
+
+  # Clock faces
+  - !include features/default_clock/default_clock.yaml
+  - !include features/analog_clock/analog_clock.yaml
+
+  # Optional input hardware - uncomment for your board's wiring
+  # - !include up_down_buttons.yaml   # up & down buttons
+  # - !include ab_buttons.yaml        # A & B buttons
+  # - !include joystick.yaml          # joystick
+
+  # Features
+  - !include features/boot_screen/boot_screen.yaml
+  - !include features/alarm/alarm.yaml
+  - !include features/stopwatch/stopwatch.yaml
+  - !include features/floorplan/floorplan.yaml
+  - !include features/sounds/sounds.yaml
+  - !include features/system/system.yaml
+
+  # Games
+  - !include games/breakout/breakout.yaml
+  - !include games/snake/snake.yaml
+
+  # Demos
+  - !include demos/dvd_screen_saver/dvd_screen_saver.yaml
+  - !include demos/spin/spin.yaml
+  - !include demos/cat/cat.yaml
+  - !include demos/pinball/pinball.yaml
+  - !include demos/tokyo_bunny/tokyo_bunny.yaml
+  - !include demos/bunny_wiggle/bunny_wiggle.yaml
+  - !include demos/doodles/doodles.yaml
+  - !include demos/text_input/text_input.yaml
+  - !include demos/showcase/showcase.yaml
+  - !include demos/pxl_paint/pxl_paint.yaml
+  # - !include demos/joystick_test/joystick_test.yaml  # needs joystick (above)

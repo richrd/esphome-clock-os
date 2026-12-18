@@ -5,9 +5,15 @@ graphical_display_menu:
   id: clockos_menu_main
   display: clockos_display
   active: false
-  on_redraw:
-    then:
-      component.update: clockos_display
+  # NOTE: intentionally no on_redraw here. An "on_redraw: component.update"
+  # forces an extra synchronous repaint on every menu event, including hide.
+  # display_menu.hide resets the display to the default page (the clock), so
+  # that repaint paints the clock for one frame before the selected app page is
+  # shown - this is the "previous page flashing when navigating" bug. The
+  # display already auto-refreshes every 16ms (see display update_interval), so
+  # the menu stays responsive without it. The only trade-off is that spinning
+  # the knob extremely fast may skip drawing some intermediate selections (the
+  # final selection is always correct), which is fine for normal use.
   font: clockos_font_menu
   mode: rotary
   menu_item_value: !lambda |-

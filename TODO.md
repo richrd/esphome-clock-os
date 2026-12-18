@@ -15,6 +15,6 @@
     - [ ] Requires adding a text input component
 - [X] Fix default clock showing full signal when not connected (show empty bars and X instead)
     - [X] Similar info in System > Status screen
-- [ ] Fix previous display page flashing when navigating to new page
+- [X] Fix previous display page flashing when navigating to new page
 - [X] Show wifi on/off state on main screen
 - [X] Store wifi on/off state in globals and restore on boot

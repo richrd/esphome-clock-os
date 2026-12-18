@@ -67,8 +67,8 @@ graphical_display_menu:
         - type: back
           text: ' ⏴ Back '
     - type: menu
-      id: clockos_menu_submenu_control
-      text: ' Control ⏵ '
+      id: clockos_menu_submenu_tools
+      text: ' Tools ⏵ '
       items:
         - type: back
           text: ' ⏴ Back '

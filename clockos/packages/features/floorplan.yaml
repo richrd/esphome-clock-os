@@ -8,7 +8,7 @@ display:
 graphical_display_menu:
   id: clockos_menu_main
   items:
-    - id: !extend clockos_menu_submenu_control
+    - id: !extend clockos_menu_submenu_tools
       items:
         - type: command
           text: ' Turn off all lights '
@@ -17,7 +17,7 @@ graphical_display_menu:
               - homeassistant.service:
                   service: light.turn_off
                   data:
-                    entity_id: ${clockos_feature_floorplan_all_lights_entity_id}
+                    entity_id: all
         - type: command
           text: ' Floorplan '
           on_value:

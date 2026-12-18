@@ -27,8 +27,8 @@ esphome:
           id: clockos_number_display_timeout
           value: !lambda "return id(clockos_global_display_timeout) / 60;"
 
-      # Start display activity check loop
-      - script.execute: clockos_script_display_activity_check_loop
+      # Start the idle countdown from boot
+      - lambda: 'id(clockos_last_activity_millis) = millis();'
 
 
 # Enable Home Assistant API
@@ -89,54 +89,36 @@ button:
 time:
   - platform: sntp
     id: clockos_time_sntp
-    on_time:
-      - seconds: 0
-        then:
-          - script.execute: clockos_script_check_display_activity
   - platform: homeassistant
     id: clockos_time_ha
-    on_time:
-      - seconds: 0
-        then:
-          - script.execute: clockos_script_check_display_activity
+
+# Run the inactivity check periodically. Uses millis(), so it works regardless
+# of whether a time source has synced.
+interval:
+  - interval: 1s
+    then:
+      - script.execute: clockos_script_check_display_activity
 
 # Core scripts
 script:
-  # Workaround to check the display activity periodically, even when no time update events occur (if time can't be synced at all)
-  # TODO: This doesn't seem to work in all circumstances
-  - id: clockos_script_display_activity_check_loop
-    mode: restart
-    then:
-      - lambda: ESP_LOGI("core", "Checking display activity");
-      - script.execute: clockos_script_check_display_activity
-      - delay: 59s
-      - script.execute: clockos_script_display_activity_check_loop_retrigger
-      
-  - id: clockos_script_display_activity_check_loop_retrigger
-    mode: restart
-    then:
-      - lambda: ESP_LOGI("core", "Retriggering activity check");
-      - delay: 1s
-      - script.execute: clockos_script_display_activity_check_loop
-
   - id: clockos_script_check_display_activity
     then:
       - lambda: |-
-          ESP_LOGI("core", "Running script: clockos_script_check_display_activity");
-          // ESP_LOGI("core", "Running script: clockos_script_check_display_activity");
-          // Check if the display activity timestamp is older than the timeout setting
+          // Turn the display off once it has been idle longer than the timeout.
+          // display_timeout is stored in seconds; millis() is in milliseconds.
+          // The subtraction is unsigned, so the ~49-day millis() rollover is
+          // handled correctly.
           if (
             id(clockos_global_display_timeout) > 0
-            && id(clockos_current_timestamp).state - id(clockos_last_activity_timestamp)
-               > id(clockos_global_display_timeout)
+            && (millis() - id(clockos_last_activity_millis))
+               > (uint32_t)id(clockos_global_display_timeout) * 1000UL
           ) {
-            // Turn off the display after 60 seconds of inactivity
             id(clockos_display).turn_off();
           }
   - id: script_update_last_activity
     then:
       - lambda: |-
-          id(clockos_last_activity_timestamp) = id(clockos_current_timestamp).state;
+          id(clockos_last_activity_millis) = millis();
           id(clockos_display).turn_on();
 
 

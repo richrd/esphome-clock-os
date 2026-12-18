@@ -61,9 +61,12 @@ globals:
 
   # Display timeout 
 
-  # Display activity tracking
-  - id: clockos_last_activity_timestamp
-    type: int
+  # Display activity tracking.
+  # Monotonic millis() timestamp of the last user input. millis() is always
+  # available (no time source needed) and never jumps, so the inactivity
+  # timeout works even before/without SNTP/HA time sync.
+  - id: clockos_last_activity_millis
+    type: uint32_t
     restore_value: no
     initial_value: '0'
 

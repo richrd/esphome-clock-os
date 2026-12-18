@@ -5,8 +5,8 @@
     }
 
     // Config
-    int screen_w = 128;
-    int screen_h = 64;
+    int screen_w = it.get_width();
+    int screen_h = it.get_height();
     int line_height = 10;
     int scroll_amount_x = 15;
     int scroll_amount_y = 5;
@@ -55,7 +55,7 @@
     if (scroll_y > max_scroll_y) scroll_y = max_scroll_y;
 
     // Calculate starting Y for the first (oldest) line:
-    // When scroll_y == 0, the bottom of the last line sits right at screen_h (64)
+    // When scroll_y == 0, the bottom of the last line sits right at screen_h
     int y = screen_h - total_height + scroll_y;
 
     // Draw

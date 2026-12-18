@@ -1,7 +1,7 @@
 |-
     // Config
-    int screen_w = 128;
-    int screen_h = 64;
+    int screen_w = it.get_width();
+    int screen_h = it.get_height();
 
     float x_min = 0.14f;
     float x_center = 1.66f;

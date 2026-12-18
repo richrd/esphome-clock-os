@@ -61,7 +61,8 @@ The default screen is the Clock, and clicking the encoder opens the main menu, b
     │   │   ├── Doodles
     │   │   ├── Text Input (WIP)
     │   │   ├── Joystick test
-    │   │   └── Pixel paint
+    │   │   ├── Pixel paint
+    │   │   └── Showcase
     │   ├── Breakout ⏵
     │   │   └── Play
     │   └── Snake ⏵
@@ -74,15 +75,16 @@ The default screen is the Clock, and clicking the encoder opens the main menu, b
     │   ├── Mission Impossible
     │   ├── Barbie Girl
     │   └── ...
-    ├── Control ⏵
+    ├── Tools ⏵
     │   ├── Turn off all lights
-    │   └── Floorplan
+    │   ├── Floorplan
+    │   └── Scanner
     ├── Settings ⏵
     │   ├── Brightness [50.0]
     │   ├── Screen timeout [2.0]
-    │   ├── Rumbole [ON]
+    │   ├── Rumble [ON]
     │   ├── Sound [ON]
-    │   └── Volume [2.0]
+    │   └── Volume [40.0]
     ├── System ⏵
     │   ├── Status
     │   ├── WiFi [ON]

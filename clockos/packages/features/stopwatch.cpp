@@ -3,8 +3,13 @@
     int screen_w = it.get_width();
     int screen_h = it.get_height();
 
-    static float accumulated_time = 0.0f;
-    static float start_time = 0.0f;
+    // Timing is kept in unsigned milliseconds: uint32_t holds millis() values
+    // exactly even after days of uptime, and unsigned subtraction stays correct
+    // across a single millis() rollover (~49 days). running is the single
+    // source of truth for whether a segment is active; start_ms is meaningful
+    // only while running.
+    static uint32_t accumulated_ms = 0;
+    static uint32_t start_ms = 0;
     static bool running = false;
 
     static const char* options[] = {
@@ -30,22 +35,22 @@
 
     if (id(clockos_global_knob_pressed)) {
         if (selected_option == 0) {
-            // Start
-            if (start_time == 0.0f) {
-                start_time = millis();
+            // Start / resume: only open a new segment if one isn't already
+            // running, so a second Start press can't restart the current one.
+            if (!running) {
+                start_ms = millis();
+                running = true;
             }
-            running = true;
         } else if (selected_option == 1) {
-            // Stop
+            // Stop / pause: bank the elapsed segment. Unsigned subtraction is
+            // correct even if millis() has rolled over since start.
             if (running) {
-                accumulated_time += millis() - start_time;
+                accumulated_ms += millis() - start_ms;
+                running = false;
             }
-            start_time = 0.0f;
-            running = false;
         } else if (selected_option == 2) {
             // Reset
-            accumulated_time = 0.0f;
-            start_time = 0.0f;
+            accumulated_ms = 0;
             running = false;
         } else if (selected_option == 3) {
             // Back
@@ -57,16 +62,15 @@
     }
 
     it.fill(COLOR_OFF);
-    float now = millis();
     // Print time in format MM:SS.ss or if an hour or more has passed HH:MM:SS
-    int total_milliseconds = accumulated_time;
+    uint32_t total_ms = accumulated_ms;
     if (running) {
-        total_milliseconds = now - start_time + accumulated_time;
+        total_ms += millis() - start_ms;
     }
-    int hours = (total_milliseconds / 3600000);
-    int minutes = (total_milliseconds / 60000) % 60;
-    int seconds = (total_milliseconds / 1000) % 60;
-    int milliseconds = total_milliseconds % 1000;
+    int hours = (total_ms / 3600000);
+    int minutes = (total_ms / 60000) % 60;
+    int seconds = (total_ms / 1000) % 60;
+    int milliseconds = total_ms % 1000;
     if (hours == 0) {
         it.printf(0, 0, id(clockos_font_xl), TextAlign::TOP_LEFT, "%02d:%02d.%02d", minutes, seconds, milliseconds / 10);
     } else {

@@ -27,6 +27,11 @@ esphome:
           id: clockos_number_display_timeout
           value: !lambda "return id(clockos_global_display_timeout) / 60;"
 
+      # Initialize beeper volume (restores the saved level and applies the gain)
+      - number.set:
+          id: clockos_number_beeper_volume
+          value: !lambda "return id(clockos_global_beeper_volume);"
+
       # Start the idle countdown from boot
       - lambda: 'id(clockos_last_activity_millis) = millis();'
 

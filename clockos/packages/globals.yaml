@@ -44,9 +44,10 @@ globals:
     restore_value: yes
 
   # Beeper volume 0-100
-  - id: clockos_global_global_beeper_volume
+  - id: clockos_global_beeper_volume
     type: int
-    initial_value: '2'
+    initial_value: '40'
+    restore_value: yes
 
   # Sound enabled
   - id: clockos_global_sound_enabled

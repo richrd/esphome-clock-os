@@ -70,9 +70,9 @@ display:
   - id: !extend clockos_display
     pages:
       - id: clockos_page_feature_system
-        lambda: !include "system.cpp"
+        lambda: !include "system_status.cpp"
       - id: clockos_page_feature_system_info
-        lambda: !include "system_info.cpp"
+        lambda: !include "system_about.cpp"
       - id: clockos_page_feature_system_log
         lambda: !include "system_log.cpp"
 
@@ -169,7 +169,7 @@ graphical_display_menu:
                 - lambda: 'id(clockos_global_knob_press_handled) = true;'
                 - display.page.show: clockos_page_feature_system_log
         - type: command
-          text: ' Info '
+          text: ' About '
           on_value:
             then:
                 - display_menu.hide: clockos_menu_main

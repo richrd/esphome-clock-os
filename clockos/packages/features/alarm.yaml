@@ -21,10 +21,10 @@ esphome:
     then:
       # Initialize wake up time number components from persisted globals
       - number.set:
-          id: feature_alarm_time_hour
+          id: clockos_number_feature_alarm_hour
           value: !lambda "return id(clockos_global_feature_alarm_hour);"
       - number.set:
-          id: feature_alarm_time_minute
+          id: clockos_number_feature_alarm_minute
           value: !lambda "return id(clockos_global_feature_alarm_minute);"
 
 
@@ -53,7 +53,7 @@ switch:
   # If the alarm is enabled
   - platform: template
     name: "Alarm enabled"
-    id: switch_feature_alarm_enabled
+    id: clockos_switch_feature_alarm_enabled
     restore_mode: RESTORE_DEFAULT_OFF
     lambda: |-
       return id(clockos_global_feature_alarm_enabled);
@@ -64,7 +64,7 @@ switch:
   # If the alarm is currently playing
   - platform: template
     name: "Alarm active"
-    id: switch_feature_alarm_active
+    id: clockos_switch_feature_alarm_active
     restore_mode: ALWAYS_OFF
     optimistic: true
     turn_on_action:
@@ -95,15 +95,15 @@ graphical_display_menu:
                       condition:
                         lambda: 'return id(clockos_global_feature_alarm_enabled);'
                       then:
-                        - switch.turn_off: switch_feature_alarm_enabled
+                        - switch.turn_off: clockos_switch_feature_alarm_enabled
                       else:
-                        - switch.turn_on: switch_feature_alarm_enabled
+                        - switch.turn_on: clockos_switch_feature_alarm_enabled
             - type: number
               text: ' Hour '
-              number: feature_alarm_time_hour
+              number: clockos_number_feature_alarm_hour
             - type: number
               text: ' Minute '
-              number: feature_alarm_time_minute
+              number: clockos_number_feature_alarm_minute
 
 
 # Handle alarm sound
@@ -113,7 +113,7 @@ script:
       - if:
           # Condition 1: Check if the alarm switch is on
           condition:
-            switch.is_on: switch_feature_alarm_enabled
+            switch.is_on: clockos_switch_feature_alarm_enabled
           then:
             - if:
                 # Condition 2: Check if the current time matches the dynamic alarm time
@@ -142,10 +142,10 @@ script:
                     // Return true if current time matches the alarm time
                     return (current_hour == alarm_hour) && (current_minute == alarm_minute);
                 then:
-                  - script.execute: script_update_last_activity
+                  - script.execute: clockos_script_update_last_activity
                   - display_menu.hide: clockos_menu_main
                   - display.page.show: clockos_page_app_alarm
-                  - switch.turn_on: switch_feature_alarm_active
+                  - switch.turn_on: clockos_switch_feature_alarm_active
   - id: clockos_script_feature_alarm_sound
     then:
       # Play the most annoying alarm sound possible (beep beep beep beep x4, wait ... repeat)
@@ -153,7 +153,7 @@ script:
       - delay: 5s
       - if:
           condition:
-            switch.is_on: switch_feature_alarm_enabled
+            switch.is_on: clockos_switch_feature_alarm_enabled
           then:
             - script.execute: clockos_script_feature_alarm_sound_repeat
   - id: clockos_script_feature_alarm_sound_repeat
@@ -161,7 +161,7 @@ script:
       - delay: 1s
       - if:
           condition:
-            switch.is_on: switch_feature_alarm_enabled
+            switch.is_on: clockos_switch_feature_alarm_enabled
           then:
             - script.execute: clockos_script_feature_alarm_sound
 
@@ -170,7 +170,7 @@ script:
 # Wake up time hours/minutes
 number:
   - platform: template
-    id: feature_alarm_time_hour
+    id: clockos_number_feature_alarm_hour
     name: "Wake up hour"
     min_value: 0
     max_value: 23
@@ -181,7 +181,7 @@ number:
         - lambda: |-
             id(clockos_global_feature_alarm_hour) = (int)x;
   - platform: template
-    id: feature_alarm_time_minute
+    id: clockos_number_feature_alarm_minute
     name: "Wake up minute"
     min_value: 0
     max_value: 59
@@ -201,6 +201,6 @@ binary_sensor:
       then:
       - if:
           condition:
-            switch.is_on: switch_feature_alarm_active
+            switch.is_on: clockos_switch_feature_alarm_active
           then:
-            - switch.turn_off: switch_feature_alarm_active
+            - switch.turn_off: clockos_switch_feature_alarm_active

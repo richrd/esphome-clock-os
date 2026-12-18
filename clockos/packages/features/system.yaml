@@ -83,7 +83,7 @@ button:
     id: clockos_feature_system_button_factory_reset
 
 script:
-  - id: script_feature_system_start_wifi_setup
+  - id: clockos_script_feature_system_start_wifi_setup
     then:
       - logger.log: "Starting Wi-Fi setup mode..."
       - wifi.disable
@@ -152,4 +152,4 @@ graphical_display_menu:
               text: " Confirm Reset? "
               on_value:
                 then:
-                  - script.execute: script_feature_system_start_wifi_setup
+                  - script.execute: clockos_script_feature_system_start_wifi_setup

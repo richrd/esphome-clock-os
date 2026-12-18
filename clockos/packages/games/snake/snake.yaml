@@ -12,7 +12,7 @@ globals:
 switch:
   - platform: template
     name: "Snake walls"
-    id: switch_game_snake_walls
+    id: clockos_switch_game_snake_walls
     restore_mode: RESTORE_DEFAULT_ON
     lambda: |-
       return id(clockos_global_game_snake_walls);
@@ -57,9 +57,9 @@ graphical_display_menu:
                       condition:
                         lambda: 'return id(clockos_global_game_snake_walls);'
                       then:
-                        - switch.turn_off: switch_game_snake_walls
+                        - switch.turn_off: clockos_switch_game_snake_walls
                       else:
-                        - switch.turn_on: switch_game_snake_walls
+                        - switch.turn_on: clockos_switch_game_snake_walls
 
 number:
   - platform: template

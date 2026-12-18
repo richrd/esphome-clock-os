@@ -1,7 +1,7 @@
 
 graph:
   # Show bare-minimum auto-ranged graph
-  - id: wifi_graph
+  - id: clockos_graph_wifi
     duration: 60s
     width: 124
     height: 16

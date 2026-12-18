@@ -14,7 +14,7 @@ binary_sensor:
     - delayed_on: 10ms
     on_press:
       then:
-        - script.execute: script_update_last_activity
+        - script.execute: clockos_script_update_last_activity
         - display_menu.up: clockos_menu_main
         - lambda: 'id(clockos_global_knob_direction) = -1;'
   - platform: gpio
@@ -29,6 +29,6 @@ binary_sensor:
     - delayed_on: 10ms
     on_press:
       then:
-        - script.execute: script_update_last_activity
+        - script.execute: clockos_script_update_last_activity
         - display_menu.down: clockos_menu_main
         - lambda: 'id(clockos_global_knob_direction) = 1;'

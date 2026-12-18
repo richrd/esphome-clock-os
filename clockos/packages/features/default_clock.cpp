@@ -68,7 +68,7 @@
         }
       }
 
-      it.graph(0, 48, id(wifi_graph));
+      it.graph(0, 48, id(clockos_graph_wifi));
 
       // Show current time
       int hour = id(clockos_time_sntp).now().hour;

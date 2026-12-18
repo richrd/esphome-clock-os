@@ -120,7 +120,7 @@ script:
           ) {
             id(clockos_display).turn_off();
           }
-  - id: script_update_last_activity
+  - id: clockos_script_update_last_activity
     then:
       - lambda: |-
           id(clockos_last_activity_millis) = millis();

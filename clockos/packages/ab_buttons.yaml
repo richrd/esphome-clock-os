@@ -13,7 +13,7 @@ binary_sensor:
       inverted: True
     on_press: 
       then:
-        - script.execute: script_update_last_activity
+        - script.execute: clockos_script_update_last_activity
         - lambda: 'id(clockos_global_button_a_pressed) = 1;'
     on_release:
       then:
@@ -30,7 +30,7 @@ binary_sensor:
       inverted: True
     on_press: 
       then:
-        - script.execute: script_update_last_activity
+        - script.execute: clockos_script_update_last_activity
         - lambda: 'id(clockos_global_button_b_pressed) = 1;'
     on_release:
       then:

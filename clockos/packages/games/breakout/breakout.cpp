@@ -80,14 +80,41 @@
     static int max_projectiles = 8;
     static std::vector<Projectile> projectiles = {};
 
-    // Centered default pad position 
-    static float paddle_x = paddle_x = (screen_w - paddle_w) / 2.0;
-    
-    // Knob support
-    if (!id(clockos_knob).is_failed()) {
-        // Calculate pad position based on knob state
-        paddle_x = id(clockos_knob).state * ((float)(screen_w - paddle_w) / knob_max);
+    // Centered default pad position
+    static float paddle_x = (screen_w - paddle_w) / 2.0;
+
+    // Paddle input. The joystick takes priority while it's deflected (relative
+    // control); otherwise the rotary encoder sets an absolute position. The
+    // joystick value comes from the clockos_global_joystick_x global, which
+    // stays 0 on devices without a joystick, so this compiles and runs on every
+    // build. The encoder path only fires when the knob has actually moved, so a
+    // joystick device with a parked (or absent) encoder doesn't fight it.
+    auto apply_exponential_curve = [](float x) -> float {
+        // Raise the magnitude to a power for finer control near center, then
+        // reapply the original sign.
+        float exponent = 5.0f;
+        float sign = (x < 0.0f) ? -1.0f : 1.0f;
+        return sign * std::pow(std::fabs(x), exponent);
+    };
+
+    static float prev_knob = id(clockos_knob).state;
+    float knob_now = id(clockos_knob).state;
+
+    if (std::fabs(id(clockos_global_joystick_x)) > 0.05f) {
+        // Joystick deflected: move the paddle relative to its current position.
+        float joystick_pos = apply_exponential_curve(id(clockos_global_joystick_x));
+        float max_speed = 4.2f;
+        paddle_x -= joystick_pos * max_speed;
+        if (paddle_x < 0) {
+            paddle_x = 0;
+        } else if (paddle_x + paddle_w > screen_w) {
+            paddle_x = screen_w - paddle_w;
+        }
+    } else if (knob_now != prev_knob && !id(clockos_knob).is_failed()) {
+        // Encoder turned: map its absolute position across the screen width.
+        paddle_x = knob_now * ((float)(screen_w - paddle_w) / knob_max);
     }
+    prev_knob = knob_now;
 
     int paddle_y = screen_h - paddle_h;
     bool paddle_hit = false;

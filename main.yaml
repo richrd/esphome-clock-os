@@ -72,9 +72,7 @@ packages:
   - !include clockos/packages/features/system.yaml
 
   # Games
-  # If you're using a joystick, comment out the default breakout and uncomment the joystick version
   - !include clockos/packages/games/breakout/breakout.yaml
-  # - !include clockos/packages/games/breakout/breakout_joystick.yaml
   - !include clockos/packages/games/snake/snake.yaml
 
   # Demos

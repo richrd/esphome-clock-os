@@ -59,6 +59,12 @@ globals:
     type: bool
     initial_value: 'true'
 
+  # Wi-Fi enabled (persisted; restored on boot in core.yaml)
+  - id: clockos_global_wifi_enabled
+    type: bool
+    initial_value: 'true'
+    restore_value: yes
+
 
   # Display timeout 
 

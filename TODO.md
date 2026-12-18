@@ -21,5 +21,5 @@
 - [X] Move features into their own subfolders
 - [X] Add invert image tool to Pixel paint
 - [X] Add WiFi SSID and MAC to System > Status
-- [ ] Move WiFi on/off to Settings
+- [X] Move WiFi on/off from System to Settings
 - [X] Rename "Info" to "About" in System

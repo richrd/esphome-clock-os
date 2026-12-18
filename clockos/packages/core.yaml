@@ -8,32 +8,46 @@ esphome:
   name: ${clockos_device_name}
   friendly_name: ${clockos_device_friendly_name}
   on_boot:
-    then:
-      # Show main clock page on boot
-      - display.page.show: clockos_page_main
+    - then:
+        # Show main clock page on boot
+        - display.page.show: clockos_page_main
 
-      # The knob position needs to be initialized on boot, otherwise the value is unpredictable
-      # It is set here to a mid-point value (max is 50)
-      - lambda: |-
-          id(clockos_knob).publish_state(25);
+        # The knob position needs to be initialized on boot, otherwise the value is unpredictable
+        # It is set here to a mid-point value (max is 50)
+        - lambda: |-
+            id(clockos_knob).publish_state(25);
 
-      # Initialize display brightness
-      - number.set:
-          id: clockos_number_display_brightness
-          value: !lambda "return int(id(clockos_global_display_brightness));"
+        # Initialize display brightness
+        - number.set:
+            id: clockos_number_display_brightness
+            value: !lambda "return int(id(clockos_global_display_brightness));"
 
-      # Initialize display timeout
-      - number.set:
-          id: clockos_number_display_timeout
-          value: !lambda "return id(clockos_global_display_timeout) / 60;"
+        # Initialize display timeout
+        - number.set:
+            id: clockos_number_display_timeout
+            value: !lambda "return id(clockos_global_display_timeout) / 60;"
 
-      # Initialize beeper volume (restores the saved level and applies the gain)
-      - number.set:
-          id: clockos_number_beeper_volume
-          value: !lambda "return id(clockos_global_beeper_volume);"
+        # Initialize beeper volume (restores the saved level and applies the gain)
+        - number.set:
+            id: clockos_number_beeper_volume
+            value: !lambda "return id(clockos_global_beeper_volume);"
 
-      # Start the idle countdown from boot
-      - lambda: 'id(clockos_last_activity_millis) = millis();'
+        # Start the idle countdown from boot
+        - lambda: 'id(clockos_last_activity_millis) = millis();'
+
+    # Enable or disable Wi-Fi on boot from the persisted global. Runs last
+    # (priority -1000) so the Wi-Fi component is fully set up first.
+    - priority: -1000
+      then:
+        - if:
+            condition:
+              lambda: 'return id(clockos_global_wifi_enabled);'
+            then:
+              - lambda: 'ESP_LOGI("core", "Enabling Wi-Fi on boot as per persisted setting");'
+              - wifi.enable
+            else:
+              - lambda: 'ESP_LOGI("core", "Disabling Wi-Fi on boot as per persisted setting");'
+              - wifi.disable
 
 
 # Enable Home Assistant API

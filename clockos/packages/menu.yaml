@@ -117,3 +117,17 @@ graphical_display_menu:
         - type: number
           text: ' Volume '
           number: clockos_number_beeper_volume
+        - type: command
+          text: !lambda |-
+            return std::string(" Wifi [") + (!id(clockos_wifi).is_disabled() ? "ON" : "OFF") + "]";
+          on_value:
+            then:
+              - if:
+                  condition:
+                    lambda: 'return !id(clockos_wifi).is_disabled();'
+                  then:
+                    - lambda: 'id(clockos_global_wifi_enabled) = false;'
+                    - wifi.disable
+                  else:
+                    - lambda: 'id(clockos_global_wifi_enabled) = true;'
+                    - wifi.enable

@@ -68,7 +68,27 @@
         }
       }
 
-      it.graph(0, 48, id(clockos_graph_wifi));
+      // Bottom row: Wi-Fi graph, halved to make room for the alarm when it's on
+      if (id(clockos_global_feature_alarm_enabled)) {
+        it.graph(0, 48, id(clockos_graph_wifi_half));
+
+        char alarm_text[6];
+        snprintf(alarm_text, sizeof(alarm_text), "%02d:%02d",
+                 id(clockos_global_feature_alarm_hour), id(clockos_global_feature_alarm_minute));
+        int tx, ty, tw, th;
+        it.get_text_bounds(0, 0, alarm_text, id(clockos_font_sm), TextAlign::TOP_LEFT, &tx, &ty, &tw, &th);
+        it.print(screen_w, 50, id(clockos_font_sm), TextAlign::TOP_RIGHT, alarm_text);
+
+        // Bell icon, 9x11, left of the time
+        int bx = screen_w - tw - 12;
+        int by = 52;
+        it.filled_circle(bx + 4, by + 4, 3);
+        it.filled_rectangle(bx + 1, by + 4, 7, 4);
+        it.line(bx, by + 8, bx + 8, by + 8);
+        it.line(bx + 3, by + 10, bx + 5, by + 10);
+      } else {
+        it.graph(0, 48, id(clockos_graph_wifi));
+      }
 
       // Show current time
       int hour = id(clockos_time_sntp).now().hour;

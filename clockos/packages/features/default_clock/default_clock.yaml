@@ -9,6 +9,15 @@ graph:
       - sensor: clockos_sensor_wifi_rssi
         line_thickness: 2
         continuous: True
+  # Half-width version, shown when the alarm info takes the right half
+  - id: clockos_graph_wifi_half
+    duration: 60s
+    width: 62
+    height: 16
+    traces:
+      - sensor: clockos_sensor_wifi_rssi
+        line_thickness: 2
+        continuous: True
 
 display:
   - id: !extend clockos_display

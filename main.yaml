@@ -43,8 +43,11 @@ substitutions:
   clockos_feature_floorplan_items: |-
     // Add your floorplan items here in the format (you'll also need to draw your floorplan and replace the default image with your own file):
     // {x_position, y_position, "entity_id"},
+    // Add true as a 4th value for dimmable lights: pressing one then opens a
+    // dim overlay (turn to dim, press to finish; press twice to toggle).
     // For example:
     // {50, 40, "light.livingroom_ceiling_light"},
+    // {70, 40, "light.livingroom_led_strip", true},
 
 
 packages:

@@ -26,6 +26,22 @@ graphical_display_menu:
                 - lambda: 'id(clockos_global_knob_press_handled) = true;'
                 - display.page.show: clockos_page_app_floorplan
 
+script:
+  # Step a light's brightness up or down by a percentage, relative to its
+  # current level (stepping an off light up turns it on; stepping to 0 turns
+  # it off)
+  - id: clockos_script_floorplan_dim_step
+    mode: queued
+    parameters:
+      entity_id: string
+      step_pct: int
+    then:
+      - homeassistant.service:
+          service: light.turn_on
+          data:
+            entity_id: !lambda 'return entity_id;'
+            brightness_step_pct: !lambda 'return esphome::to_string(step_pct);'
+
 # Image assets
 image:
   - platform: file

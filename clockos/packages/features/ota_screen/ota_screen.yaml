@@ -1,0 +1,70 @@
+# OTA progress screen: shows upload progress while new firmware is flashed.
+#
+# The ESPHome OTA transfer blocks the main loop until it finishes, so the
+# display's own update interval doesn't run during an upload. Each OTA
+# callback below therefore redraws the screen itself with display.update.
+# on_progress fires about once a second.
+
+globals:
+  # 0 = idle, 1 = uploading, 2 = done (rebooting), 3 = failed
+  - id: clockos_global_feature_ota_state
+    type: int
+    initial_value: '0'
+  # Upload progress in percent (0-100)
+  - id: clockos_global_feature_ota_progress
+    type: float
+    initial_value: '0'
+  # OTA error code from on_error (0 = aborted)
+  - id: clockos_global_feature_ota_error
+    type: int
+    initial_value: '0'
+
+
+ota:
+  - id: !extend clockos_ota
+    on_begin:
+      - lambda: |-
+          id(clockos_global_feature_ota_state) = 1;
+          id(clockos_global_feature_ota_progress) = 0;
+      # Wake the screen and leave whatever page or menu was showing
+      - script.execute: clockos_script_update_last_activity
+      - display_menu.hide: clockos_menu_main
+      - display.page.show: clockos_page_feature_ota
+      - component.update: clockos_display
+    on_progress:
+      - lambda: 'id(clockos_global_feature_ota_progress) = x;'
+      - component.update: clockos_display
+    on_end:
+      - lambda: |-
+          id(clockos_global_feature_ota_state) = 2;
+          id(clockos_global_feature_ota_progress) = 100;
+      - component.update: clockos_display
+    on_error:
+      - lambda: |-
+          id(clockos_global_feature_ota_state) = 3;
+          id(clockos_global_feature_ota_error) = x;
+      - script.execute: clockos_script_feature_ota_failed
+    on_abort:
+      - lambda: |-
+          id(clockos_global_feature_ota_state) = 3;
+          id(clockos_global_feature_ota_error) = 0;
+      - script.execute: clockos_script_feature_ota_failed
+
+
+script:
+  # Show the failure for a few seconds, then return to the clock. The main
+  # loop is running again by now, so the delay and normal redraws work.
+  - id: clockos_script_feature_ota_failed
+    mode: restart
+    then:
+      - component.update: clockos_display
+      - delay: 4s
+      - lambda: 'id(clockos_global_feature_ota_state) = 0;'
+      - script.execute: clockos_script_back_to_main_page
+
+
+display:
+  - id: !extend clockos_display
+    pages:
+      - id: clockos_page_feature_ota
+        lambda: !include "ota_screen.cpp"

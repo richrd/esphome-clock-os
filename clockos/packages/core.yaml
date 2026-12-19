@@ -60,6 +60,7 @@ api:
 # Enable Over-the-Air updates
 ota:
   - platform: esphome
+    id: clockos_ota
     password: ${clockos_ota_password}
 
 

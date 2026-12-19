@@ -25,6 +25,7 @@ packages:
 
   # Features
   - !include features/boot_screen/boot_screen.yaml
+  - !include features/ota_screen/ota_screen.yaml
   - !include features/alarm/alarm.yaml
   - !include features/stopwatch/stopwatch.yaml
   - !include features/timer/timer.yaml

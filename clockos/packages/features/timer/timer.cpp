@@ -8,8 +8,8 @@
     //   * Hold 1 s     -> exit to the clock (handled globally in hardware.yaml)
     //
     // The countdown itself runs in the background (timer.yaml), so leaving
-    // this page doesn't stop it. While ringing, any press or turn dismisses.
-    // That includes the press that starts a hold-to-exit.
+    // this page doesn't stop it. While ringing, a press dismisses (turning
+    // the knob is ignored). That includes the press that starts a hold-to-exit.
 
     if (id(clockos_menu_main).is_active()) {
         return;
@@ -44,7 +44,7 @@
     id(clockos_global_knob_pressed) = false;
 
     if (state == RINGING) {
-        if (pressed || dir != 0) {
+        if (pressed) {
             id(clockos_script_feature_timer_dismiss).execute();
             focus = F_ACTION;
             editing = false;

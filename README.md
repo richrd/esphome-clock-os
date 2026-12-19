@@ -97,7 +97,10 @@ Every menu also starts with a `⏴ Back` item, left out of the tree below. The m
     │   ├── Rumble [ON]
     │   ├── Sound [ON]
     │   ├── Volume [40.0]
-    │   └── Wifi [ON]
+    │   ├── Wifi [ON]
+    │   └── Joystick ⏵ (needs joystick)
+    │       ├── Calibrate
+    │       └── Reset calibration
     └── System ⏵
         ├── Status
         ├── Logs
@@ -154,4 +157,4 @@ packages:
 
 [defaults.yaml](clockos/packages/defaults.yaml) lists every package a standard build loads. Optional input hardware (up/down buttons, A/B buttons, joystick) is commented out there. Uncomment the lines that match your wiring.
 
-If you fit a joystick, calibrate it for your stick by overriding the `clockos_joystick_*` substitutions (min, center and max voltage per axis, axis inversion, dead zone) in your device config. The defaults and instructions are at the top of [joystick.yaml](clockos/packages/joystick.yaml). The *Tools > Joystick test* page shows the voltages to use. Tilting the stick up or down also scrolls menus like a knob, with a key-repeat while held; the `clockos_joystick_step_*` and `clockos_joystick_repeat_*` substitutions tune how that feels.
+If you fit a joystick, calibrate it on the device with *Settings > Joystick > Calibrate*: let go of the stick, push it right, push it up, then circle it to the edges and press to save. If the first step keeps saying the stick moved, the supply is probably noisy (some battery chargers are): calibrate on a stable power supply. The result is stored in flash and survives restarts and firmware updates. *Reset calibration* (also a button in Home Assistant, along with *Calibrate joystick*) goes back to the defaults. Those defaults are the `clockos_joystick_*` substitutions (min, center and max voltage per axis, axis inversion, dead zone); override them in your device config to ship a device that is calibrated from the start. The instructions are at the top of [joystick.yaml](clockos/packages/joystick.yaml), and the *Tools > Joystick test* page shows the voltages and which calibration is in use. Tilting the stick up or down also scrolls menus like a knob, with a key-repeat while held; the `clockos_joystick_step_*` and `clockos_joystick_repeat_*` substitutions tune how that feels.

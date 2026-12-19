@@ -6,6 +6,8 @@
     //   - circle the stick to its limits: "seen" gives min - max
     // A dot in the box on the right shows the calibrated position
     // (+X = right, +Y = up); it should follow the stick in both axes.
+    // The bottom line says whether a calibration saved on the device
+    // (Settings > Joystick > Calibrate) or the substitution defaults are used.
     float raw_x = id(clockos_joystick_x).get_raw_state();
     float raw_y = id(clockos_joystick_y).get_raw_state();
     float out_x = id(clockos_global_joystick_x);
@@ -30,11 +32,13 @@
         seen_y_max = std::max(seen_y_max, raw_y);
     }
 
-    it.print(0, 0, id(clockos_font_xxs), COLOR_ON, "Joystick calibration");
+    it.print(0, 0, id(clockos_font_xxs), COLOR_ON, "Joystick test");
     it.printf(0, 12, id(clockos_font_xxs), "X %.2fV %+.2f", raw_x, out_x);
     it.printf(0, 22, id(clockos_font_xxs), " %.2f - %.2f", seen_x_min, seen_x_max);
     it.printf(0, 34, id(clockos_font_xxs), "Y %.2fV %+.2f", raw_y, out_y);
     it.printf(0, 44, id(clockos_font_xxs), " %.2f - %.2f", seen_y_min, seen_y_max);
+    it.print(0, 54, id(clockos_font_xxs), COLOR_ON,
+             clockos_joystick::is_saved() ? "Saved calibration" : "Default calibration");
 
     // Position box
     const int box = 40;

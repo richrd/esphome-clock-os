@@ -1,0 +1,82 @@
+# Settings > Joystick: on-device joystick calibration. Included by
+# joystick.yaml, so every joystick build has it.
+#
+#   Calibrate          guided steps: rest, push right, push up, circle, save
+#   Reset calibration  back to the clockos_joystick_* substitution defaults
+#
+# The same two actions are buttons in Home Assistant, a way back in if a bad
+# calibration makes the menu hard to use.
+#
+# Storage, normalization and the steps: joystick_calibration.h.
+# Page: joystick_calibration.cpp.
+
+esphome:
+  includes:
+    - "clockos/packages/features/joystick_calibration/joystick_calibration.h"
+
+
+globals:
+  # Set on entry so the page starts fresh at the first step
+  - id: clockos_global_feature_joystick_calibration_entered
+    type: bool
+    initial_value: 'false'
+
+
+script:
+  - id: clockos_script_feature_joystick_calibrate
+    then:
+      - display_menu.hide: clockos_menu_main
+      - lambda: |-
+          id(clockos_global_knob_press_handled) = true;
+          id(clockos_global_feature_joystick_calibration_entered) = true;
+      - script.execute: clockos_script_update_last_activity
+      - display.page.show: clockos_page_app_joystick_calibration
+
+  - id: clockos_script_feature_joystick_reset_calibration
+    then:
+      - lambda: 'clockos_joystick::reset();'
+      - script.execute: clockos_script_rumble_pulse
+
+
+button:
+  - platform: template
+    name: "Calibrate joystick"
+    entity_category: config
+    on_press:
+      - script.execute: clockos_script_feature_joystick_calibrate
+  - platform: template
+    name: "Reset joystick calibration"
+    entity_category: config
+    on_press:
+      - script.execute: clockos_script_feature_joystick_reset_calibration
+
+
+display:
+  - id: !extend clockos_display
+    pages:
+      - id: clockos_page_app_joystick_calibration
+        lambda: !include "joystick_calibration.cpp"
+
+
+graphical_display_menu:
+  id: clockos_menu_main
+  items:
+    - id: !extend clockos_menu_submenu_settings
+      items:
+        - type: menu
+          text: ' Joystick ⏵ '
+          items:
+            - type: back
+              text: ' ⏴ Back '
+            - type: command
+              text: ' Calibrate '
+              on_value:
+                then:
+                  - script.execute: clockos_script_feature_joystick_calibrate
+            - type: command
+              text: !lambda |-
+                return clockos_joystick::is_saved() ? std::string(" Reset calibration ")
+                                                    : std::string(" Reset (using defaults) ");
+              on_value:
+                then:
+                  - script.execute: clockos_script_feature_joystick_reset_calibration

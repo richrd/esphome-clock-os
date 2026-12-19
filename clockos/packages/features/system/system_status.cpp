@@ -1,7 +1,7 @@
 |-
     // ===== System > Status =====
     // One row per data point. When the rows don't all fit, turning the knob
-    // scrolls the list (double-click exits to the clock, handled globally).
+    // scrolls the list (holding the knob for 1 s exits to the clock, handled globally).
 
     if (id(clockos_menu_main).is_active())
     {

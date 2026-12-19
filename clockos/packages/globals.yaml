@@ -19,6 +19,12 @@ globals:
     type: bool
     initial_value: 'false'
 
+  # Did the current knob press start while the menu was open. Decides whether
+  # a release selects the menu item and whether a hold goes back a menu level.
+  - id: clockos_global_knob_press_in_menu
+    type: bool
+    initial_value: 'false'
+
   # Optional button states
   - id: clockos_global_button_a_pressed
     type: bool

@@ -150,29 +150,44 @@ binary_sensor:
       inverted: True
     filters:
     - delayed_on: 10ms
+    # Holding the knob for 1 s is the global "back" gesture: inside the menu it
+    # goes back one level, anywhere else it exits to the clock
+    # (clockos_script_knob_hold). Outside the menu, apps still get the press on
+    # press-down, so a hold-exit also counts as one ordinary press first. Apps
+    # that can't tolerate that should provide their own exit.
     on_press:
-      # Handle knob button press for menu navigation
       then:
+        - lambda: 'id(clockos_global_knob_press_in_menu) = id(clockos_menu_main).is_active();'
         - if:
             condition:
-              # If the main menu is already active (i.e., we're navigating within it)
-              - display_menu.is_active: clockos_menu_main
+              # In the menu the item is selected on release instead (see
+              # on_release), so a hold can go back without selecting anything
+              not:
+                - display_menu.is_active: clockos_menu_main
             then:
-              # Enter (or select the current item) in the main menu
-              - display_menu.enter: clockos_menu_main
-            else:
-              if:
-                condition:
-                  # Check that knob button isn't handled already
-                  - lambda: 'return !id(clockos_global_knob_press_handled);'
-                then:
-                  - display_menu.show: clockos_menu_main
-                  - lambda: id(clockos_output_rumble).turn_off();
-                else:
-                  - lambda: 'id(clockos_global_knob_pressed) = true;'
+              - if:
+                  condition:
+                    # Check that knob button isn't handled already
+                    - lambda: 'return !id(clockos_global_knob_press_handled);'
+                  then:
+                    - display_menu.show: clockos_menu_main
+                    - lambda: id(clockos_output_rumble).turn_off();
+                  else:
+                    - lambda: 'id(clockos_global_knob_pressed) = true;'
+        - script.execute: clockos_script_knob_hold
         - script.execute: clockos_script_update_last_activity
 
-    on_double_click:
-      - lambda: 'id(clockos_global_knob_pressed) = false; id(clockos_global_knob_press_handled) = false;'
-      - display_menu.hide: clockos_menu_main
-      - display.page.show: clockos_page_main
+    on_release:
+      then:
+        # Still running means the hold time wasn't reached: a short press
+        - if:
+            condition:
+              - script.is_running: clockos_script_knob_hold
+            then:
+              - script.stop: clockos_script_knob_hold
+              - if:
+                  condition:
+                    - lambda: 'return id(clockos_global_knob_press_in_menu) && id(clockos_menu_main).is_active();'
+                  then:
+                    # Enter (or select the current item) in the main menu
+                    - display_menu.enter: clockos_menu_main

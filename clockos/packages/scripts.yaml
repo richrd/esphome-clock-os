@@ -30,3 +30,58 @@ script:
     - lambda: 'id(clockos_global_knob_press_handled) = false;'
     - display_menu.hide: clockos_menu_main
     - display.page.show: clockos_page_main
+
+  # Started on every knob press, stopped on release. If the knob is still held
+  # when the delay ends, run the global "back" gesture. Must not delay after
+  # acting: on_release treats "still running" as a short press.
+  - id: clockos_script_knob_hold
+    mode: restart
+    then:
+    - delay: 1s
+    - if:
+        condition:
+          - lambda: 'return id(clockos_global_knob_press_in_menu) && id(clockos_menu_main).is_active();'
+        then:
+          - script.execute: clockos_script_menu_back
+        else:
+          - lambda: 'id(clockos_global_knob_pressed) = false;'
+          - script.execute: clockos_script_back_to_main_page
+    - script.execute: clockos_script_rumble_pulse
+
+  # Go back one menu level: finish editing a value if one is being edited,
+  # else leave the current submenu, else (at the top level) exit to the clock.
+  - id: clockos_script_menu_back
+    then:
+    - lambda: |-
+        using esphome::display_menu_base::DisplayMenuComponent;
+        // ESPHome's menu has no public "back one level" call (in rotary mode
+        // left() ignores submenu and command rows), so reach its protected
+        // members through member pointers formed in a derived class. This is
+        // standard C++; nothing is instantiated or cast.
+        struct Access : DisplayMenuComponent {
+          static bool editing(DisplayMenuComponent *m) { return m->*(&Access::editing_); }
+          static bool leave(DisplayMenuComponent *m) {
+            if (!(m->*(&Access::leave_menu_))()) return false;
+            (m->*(&Access::draw_and_update))();
+            return true;
+          }
+        };
+        DisplayMenuComponent *menu = id(clockos_menu_main);
+        if (!menu->is_active()) return;
+        if (Access::editing(menu)) {
+          menu->left();  // finishes editing in rotary mode
+        } else if (!Access::leave(menu)) {
+          id(clockos_script_back_to_main_page).execute();
+        }
+
+  # Short rumble as feedback, if rumble is enabled
+  - id: clockos_script_rumble_pulse
+    mode: restart
+    then:
+    - if:
+        condition:
+          - lambda: 'return id(clockos_global_rumble_enabled);'
+        then:
+          - switch.turn_on: clockos_output_rumble
+          - delay: 60ms
+          - switch.turn_off: clockos_output_rumble

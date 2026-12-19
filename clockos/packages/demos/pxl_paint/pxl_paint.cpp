@@ -4,7 +4,7 @@
     // Input model (rotary-encoder devices):
     //   * Rotate       -> acts on the current context
     //   * Single press -> flips between CANVAS and TOOLBAR contexts / selects
-    //   * Double-click -> exit to clock (handled globally in hardware.yaml)
+    //   * Hold 1 s     -> exit to clock (handled globally in hardware.yaml)
     //
     // A right-edge toolbar lists the tools; the selected one is highlighted.
     // It scrolls when there are more tools than fit, keeping the selection in

@@ -5,10 +5,11 @@
     //   * Rotate       -> move focus; while editing a field, change its value
     //                     (spinning fast changes it in steps of 5)
     //   * Single press -> activate the focused button, or start/stop editing
-    //   * Double-click -> exit to the clock (handled globally in hardware.yaml)
+    //   * Hold 1 s     -> exit to the clock (handled globally in hardware.yaml)
     //
     // The countdown itself runs in the background (timer.yaml), so leaving
     // this page doesn't stop it. While ringing, any press or turn dismisses.
+    // That includes the press that starts a hold-to-exit.
 
     if (id(clockos_menu_main).is_active()) {
         return;

@@ -4,7 +4,7 @@
     // Input model (rotary encoder):
     //   * Rotate       -> cycle focus across the input field and the buttons
     //   * Single press -> activate the focused button, or focus the input field
-    //   * Double-click -> exit to the clock (handled globally in hardware.yaml)
+    //   * Hold 1 s     -> exit to the clock (handled globally in hardware.yaml)
     //
     // When the input field is focused, rotate moves the text caret and a press
     // leaves the field. "=" evaluates the expression and replaces the input

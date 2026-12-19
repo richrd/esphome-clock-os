@@ -111,12 +111,3 @@ script:
             id(clockos_rtttl_player).stop();
             id(clockos_output_rumble).turn_off();
           }
-
-
-# Double-clicking away (back to the clock) also silences a ringing timer.
-# A single press or knob turn is handled on the timer page itself.
-binary_sensor:
-  - platform: gpio
-    id: !extend clockos_select_button
-    on_double_click:
-      - script.execute: clockos_script_feature_timer_dismiss

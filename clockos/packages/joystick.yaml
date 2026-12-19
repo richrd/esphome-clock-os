@@ -1,6 +1,38 @@
 ################################################################
 # Joystick configuration
+#
+# Reads a two-axis analog stick and publishes each axis as a value in
+# [-1, 1] to clockos_global_joystick_x / clockos_global_joystick_y, with
+# +X = right and +Y = up. Apps read only those globals, so supporting a new
+# stick means changing the calibration below, never the apps.
+#
+# Calibration: every stick has its own voltage range and resting point.
+# Override any of these substitutions in your device config. To find the
+# values, include features/joystick_test/joystick_test.yaml and open
+# Tools > Joystick test:
+#   - center: the raw voltage with the stick at rest
+#   - min / max: the lowest / highest voltage seen while circling the stick
+# If an axis moves the wrong way, set its invert option to "true".
+#
+# The stick's push button is wired as the knob's select button
+# (clockos_pin_select_button), since stick devices usually have no encoder.
 ################################################################
+substitutions:
+  clockos_joystick_x_min: "0.0"
+  clockos_joystick_x_center: "1.63"
+  clockos_joystick_x_max: "2.62"
+  clockos_joystick_x_invert: "true"
+
+  clockos_joystick_y_min: "0.0"
+  clockos_joystick_y_center: "1.67"
+  clockos_joystick_y_max: "2.64"
+  clockos_joystick_y_invert: "false"
+
+  # Readings within this distance of center (in normalized units) count as
+  # centered, so a stick that doesn't rest exactly at center doesn't drift.
+  # The remaining range is rescaled so output still reaches +/-1.
+  clockos_joystick_deadzone: "0.05"
+
 sensor:
   - platform: adc
     attenuation: 12dB
@@ -8,23 +40,24 @@ sensor:
     name: "Joystick X"
     id: clockos_joystick_x
     internal: true
-    update_interval: .1s
+    update_interval: 20ms  # ~50 Hz; the display redraws every 16 ms
     filters:
-      # - lambda: return (x - 0.14 - 1.5) * (2.0/3.0);
-      - lambda:
-          const float min_value = 0;
-          const float middle_value = 1.63;
-          const float max_value = 2.62; 
-          if (x < middle_value) {
-            return -(1 - x / middle_value);
-          } else {
-            return (x - middle_value) / (max_value - middle_value);
-          }
+      - lambda: |-
+          // Scale each side of center separately (sticks are rarely
+          // symmetric), clamp, apply the dead zone, then fix the direction.
+          const float lo = ${clockos_joystick_x_min};
+          const float mid = ${clockos_joystick_x_center};
+          const float hi = ${clockos_joystick_x_max};
+          const float dz = ${clockos_joystick_deadzone};
+          float v = (x < mid) ? (x - mid) / (mid - lo) : (x - mid) / (hi - mid);
+          v = std::max(-1.0f, std::min(1.0f, v));
+          float a = std::fabs(v);
+          v = (a <= dz) ? 0.0f : std::copysign((a - dz) / (1.0f - dz), v);
+          return ${clockos_joystick_x_invert} ? -v : v;
     on_value:
       # Publish the normalized value so apps can read id(clockos_global_joystick_x)
       then:
         - lambda: 'id(clockos_global_joystick_x) = x;'
-
 
   - platform: adc
     attenuation: 12dB
@@ -32,23 +65,26 @@ sensor:
     name: "Joystick Y"
     id: clockos_joystick_y
     internal: true
-    update_interval: .1s
+    update_interval: 20ms  # ~50 Hz; the display redraws every 16 ms
     filters:
-      # - lambda: return (x - 0.14 - 1.5) * (2.0/3.0);
-      - lambda:
-          const float min_value = 0;
-          const float middle_value = 1.67;
-          const float max_value = 2.64;
-          if (x < middle_value) {
-            return -(1 - x / middle_value);
-          } else {
-            return (x - middle_value) / (max_value - middle_value);
-          }
-
+      - lambda: |-
+          // Same normalization as the X axis.
+          const float lo = ${clockos_joystick_y_min};
+          const float mid = ${clockos_joystick_y_center};
+          const float hi = ${clockos_joystick_y_max};
+          const float dz = ${clockos_joystick_deadzone};
+          float v = (x < mid) ? (x - mid) / (mid - lo) : (x - mid) / (hi - mid);
+          v = std::max(-1.0f, std::min(1.0f, v));
+          float a = std::fabs(v);
+          v = (a <= dz) ? 0.0f : std::copysign((a - dz) / (1.0f - dz), v);
+          return ${clockos_joystick_y_invert} ? -v : v;
     on_value:
       then:
         # Publish the normalized value so apps can read id(clockos_global_joystick_y)
         - lambda: 'id(clockos_global_joystick_y) = x;'
+        # Tilting the stick also drives menus and acts as knob turns
+        # (clockos_global_knob_direction), so knob-based apps work on
+        # stick devices that have no encoder.
         - if:
             condition:
               lambda: 'return x < -0.2;'

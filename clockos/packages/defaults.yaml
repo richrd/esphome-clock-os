@@ -48,10 +48,10 @@ packages:
   - !include demos/text_input/text_input.yaml
   - !include demos/showcase/showcase.yaml
   - !include demos/pxl_paint/pxl_paint.yaml
-  # - !include demos/joystick_test/joystick_test.yaml  # needs joystick (above)
 
   # Tools
   - !include features/calc/calc.yaml
+  # - !include features/joystick_test/joystick_test.yaml  # needs joystick (above)
   # Needs Bluetooth (BLE), which not every chip has (e.g. the ESP32-S2 has none),
   # so board configs opt in: add it to the board's own packages list.
   # - !include features/ble_finder/ble_finder.yaml

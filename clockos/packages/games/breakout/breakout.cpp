@@ -100,11 +100,13 @@
     static float prev_knob = id(clockos_knob).state;
     float knob_now = id(clockos_knob).state;
 
-    if (std::fabs(id(clockos_global_joystick_x)) > 0.05f) {
-        // Joystick deflected: move the paddle relative to its current position.
+    // joystick.yaml applies the dead zone, so any non-zero value is a real tilt.
+    if (id(clockos_global_joystick_x) != 0.0f) {
+        // Joystick deflected: move the paddle relative to its current position
+        // (+X = right).
         float joystick_pos = apply_exponential_curve(id(clockos_global_joystick_x));
         float max_speed = 4.2f;
-        paddle_x -= joystick_pos * max_speed;
+        paddle_x += joystick_pos * max_speed;
         if (paddle_x < 0) {
             paddle_x = 0;
         } else if (paddle_x + paddle_w > screen_w) {

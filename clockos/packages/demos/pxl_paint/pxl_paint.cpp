@@ -221,21 +221,19 @@
     // ---- Joystick free 2D movement ----
     // Reads the always-present clockos_global_joystick_* globals (0.0 when no
     // joystick is fitted, so this is safe on every build). joystick.yaml
-    // publishes normalized [-1, 1] values and also maps Y-tilt to toolbar
-    // scrolling, so we only move the cursor while in the canvas and then clear
-    // `dir` (only when actually tilted) so the same tilt doesn't also drive the
-    // encoder tool. Flip the jx/jy signs or tweak jspeed/deadzone per hardware.
+    // publishes calibrated [-1, 1] values (+X = right, +Y = up, dead zone
+    // already applied) and also maps Y-tilt to toolbar scrolling, so we only
+    // move the cursor while in the canvas and then clear `dir` (only when
+    // actually moving) so the same tilt doesn't also drive the encoder tool.
+    // Steps are whole pixels, so tilts under 1/jspeed don't move the cursor.
     if (!in_toolbar) {
-        const float deadzone = 0.25f;
-        const float jspeed   = 4.0f;
-        float jx = id(clockos_global_joystick_x);
-        float jy = id(clockos_global_joystick_y);
-        float ax = (jx < 0) ? -jx : jx;
-        float ay = (jy < 0) ? -jy : jy;
-        if (ax > deadzone || ay > deadzone) {
+        const float jspeed = 4.0f;
+        int sx = (int)(id(clockos_global_joystick_x) * jspeed);
+        int sy = (int)(-id(clockos_global_joystick_y) * jspeed);  // screen Y points down
+        if (sx != 0 || sy != 0) {
             int pm = (selected_tool == TOOL_PEN) ? 1 : (selected_tool == TOOL_ERASE) ? 2 : 0;
-            if (ax > deadzone) move_cursor_axis(0, (int)(-jx * jspeed), pm);
-            if (ay > deadzone) move_cursor_axis(1, (int)(-jy * jspeed), pm);
+            if (sx != 0) move_cursor_axis(0, sx, pm);
+            if (sy != 0) move_cursor_axis(1, sy, pm);
             dir = 0;  // joystick handled movement; don't double-move via knob_direction
         }
     }

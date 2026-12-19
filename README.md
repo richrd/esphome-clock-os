@@ -72,7 +72,6 @@ Every menu also starts with a `⏴ Back` item, left out of the tree below. The m
     │   │   ├── Bunny Wiggle
     │   │   ├── Doodles
     │   │   ├── Text Input (WIP)
-    │   │   ├── Joystick test (needs joystick)
     │   │   ├── Pixel paint
     │   │   └── Showcase
     │   ├── Breakout ⏵
@@ -90,7 +89,8 @@ Every menu also starts with a `⏴ Back` item, left out of the tree below. The m
     ├── Tools ⏵
     │   ├── Turn off all lights
     │   ├── Floorplan
-    │   └── Calc
+    │   ├── Calc
+    │   └── Joystick test (needs joystick)
     ├── Settings ⏵
     │   ├── Brightness [50.0]
     │   ├── Screen timeout [2.0]
@@ -153,3 +153,5 @@ packages:
 ```
 
 [defaults.yaml](clockos/packages/defaults.yaml) lists every package a standard build loads. Optional input hardware (up/down buttons, A/B buttons, joystick) is commented out there. Uncomment the lines that match your wiring.
+
+If you fit a joystick, calibrate it for your stick by overriding the `clockos_joystick_*` substitutions (min, center and max voltage per axis, axis inversion, dead zone) in your device config. The defaults and instructions are at the top of [joystick.yaml](clockos/packages/joystick.yaml). The *Tools > Joystick test* page shows the voltages to use.

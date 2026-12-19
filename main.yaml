@@ -29,7 +29,9 @@ substitutions:
   # clockos_pin_button_up: GPIO02
   # clockos_pin_button_down: GPIO1
 
-  # Joystick pins
+  # Joystick pins. These must be ADC1 pins on your chip (e.g. GPIO0-4 on the
+  # ESP32-C3, GPIO32-39 on the ESP32). Calibration settings
+  # (clockos_joystick_*) are described in clockos/packages/joystick.yaml.
   clockos_pin_joystick_x: GPIO32
   clockos_pin_joystick_y: GPIO33
 

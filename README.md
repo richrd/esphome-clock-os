@@ -154,4 +154,4 @@ packages:
 
 [defaults.yaml](clockos/packages/defaults.yaml) lists every package a standard build loads. Optional input hardware (up/down buttons, A/B buttons, joystick) is commented out there. Uncomment the lines that match your wiring.
 
-If you fit a joystick, calibrate it for your stick by overriding the `clockos_joystick_*` substitutions (min, center and max voltage per axis, axis inversion, dead zone) in your device config. The defaults and instructions are at the top of [joystick.yaml](clockos/packages/joystick.yaml). The *Tools > Joystick test* page shows the voltages to use.
+If you fit a joystick, calibrate it for your stick by overriding the `clockos_joystick_*` substitutions (min, center and max voltage per axis, axis inversion, dead zone) in your device config. The defaults and instructions are at the top of [joystick.yaml](clockos/packages/joystick.yaml). The *Tools > Joystick test* page shows the voltages to use. Tilting the stick up or down also scrolls menus like a knob, with a key-repeat while held; the `clockos_joystick_step_*` and `clockos_joystick_repeat_*` substitutions tune how that feels.

@@ -33,6 +33,20 @@ substitutions:
   # The remaining range is rescaled so output still reaches +/-1.
   clockos_joystick_deadzone: "0.05"
 
+  # Menu and knob steps from the Y axis. The stick feels like an encoder:
+  # tilting it past step_on gives one step right away; holding it repeats
+  # after repeat_delay_ms, every repeat_interval_ms, speeding up to
+  # repeat_fast_interval_ms once held for repeat_fast_after_ms. The stick
+  # counts as released once it drops back below step_off (lower than
+  # step_on, so it doesn't chatter at the edge). Thresholds are in
+  # normalized units, times in milliseconds.
+  clockos_joystick_step_on: "0.5"
+  clockos_joystick_step_off: "0.3"
+  clockos_joystick_repeat_delay_ms: "300"
+  clockos_joystick_repeat_interval_ms: "150"
+  clockos_joystick_repeat_fast_after_ms: "1500"
+  clockos_joystick_repeat_fast_interval_ms: "75"
+
 sensor:
   - platform: adc
     attenuation: 12dB
@@ -84,18 +98,46 @@ sensor:
         - lambda: 'id(clockos_global_joystick_y) = x;'
         # Tilting the stick also drives menus and acts as knob turns
         # (clockos_global_knob_direction), so knob-based apps work on
-        # stick devices that have no encoder.
-        - if:
-            condition:
-              lambda: 'return x < -0.2;'
-            then:
-              - script.execute: clockos_script_update_last_activity
-              - display_menu.down
-              - lambda: 'id(clockos_global_knob_direction) = 1;'
-        - if:
-            condition:
-              lambda: 'return x > 0.2;'
-            then:
-              - script.execute: clockos_script_update_last_activity
-              - display_menu.up
-              - lambda: 'id(clockos_global_knob_direction) = -1;'
+        # stick devices that have no encoder. Steps are rate-limited like a
+        # key repeat (see the step/repeat substitutions above); the 20 ms
+        # readings above stay available to apps through the globals.
+        - lambda: |-
+            const float step_on = ${clockos_joystick_step_on};
+            const float step_off = ${clockos_joystick_step_off};
+            static int zone = 0;  // +1 up, -1 down, 0 released
+            static uint32_t held_since_ms = 0;
+            static uint32_t next_step_ms = 0;
+            const uint32_t now = millis();
+
+            // Zone with hysteresis: enter past step_on, leave below step_off
+            int new_zone = zone;
+            if (zone == 0 || zone * x < step_off) {
+              new_zone = (x >= step_on) ? 1 : (x <= -step_on) ? -1 : 0;
+            }
+
+            bool step = false;
+            if (new_zone != zone) {
+              zone = new_zone;
+              if (zone != 0) {
+                // Fresh tilt: one step now, repeats after the initial delay
+                step = true;
+                held_since_ms = now;
+                next_step_ms = now + ${clockos_joystick_repeat_delay_ms};
+              }
+            } else if (zone != 0 && (int32_t) (now - next_step_ms) >= 0) {
+              step = true;
+              const bool fast = now - held_since_ms >= ${clockos_joystick_repeat_fast_after_ms};
+              next_step_ms = now + (fast ? ${clockos_joystick_repeat_fast_interval_ms}
+                                         : ${clockos_joystick_repeat_interval_ms});
+            }
+
+            if (step) {
+              id(clockos_script_update_last_activity).execute();
+              if (zone > 0) {
+                id(clockos_menu_main).up();
+                id(clockos_global_knob_direction) = -1;
+              } else {
+                id(clockos_menu_main).down();
+                id(clockos_global_knob_direction) = 1;
+              }
+            }

@@ -52,3 +52,6 @@ packages:
 
   # Tools
   - !include features/calc/calc.yaml
+  # Needs Bluetooth (BLE), which not every chip has (e.g. the ESP32-S2 has none),
+  # so board configs opt in: add it to the board's own packages list.
+  # - !include features/ble_finder/ble_finder.yaml

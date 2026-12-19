@@ -48,3 +48,5 @@ substitutions:
 packages:
   # The standard ClockOS package set (core, features, games, demos).
   - !include clockos/packages/defaults.yaml
+  # Opt-in features. BLE Finder needs Bluetooth (not on the ESP32-S2).
+  - !include clockos/packages/features/ble_finder/ble_finder.yaml

@@ -1,0 +1,79 @@
+# Tools > BLE Finder: a BLE "hot/cold" meter. Pick a nearby BLE device from the
+# list and the beeper ticks faster (and higher) as its signal gets stronger.
+#
+# Scanning only runs while the page is open: the menu entry starts it, and the
+# interval below stops it once the page is left, so BLE isn't competing with
+# Wi-Fi the rest of the time.
+#
+# Device table: ble_finder.h. Page: ble_finder.cpp.
+
+esphome:
+  includes:
+    - "clockos/packages/features/ble_finder/ble_finder.h"
+
+
+globals:
+  # Set by the menu entry so the page starts fresh at the device list
+  - id: clockos_global_feature_ble_finder_entered
+    type: bool
+    initial_value: 'false'
+
+
+esp32_ble_tracker:
+  id: clockos_ble_tracker
+  scan_parameters:
+    # No background scanning: the page starts and stops it
+    continuous: false
+    duration: 10s
+    # Active scans request scan responses, which carry most device names
+    active: true
+    interval: 100ms
+    window: 30ms
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            if (clockos_ble_finder::scanning()) {
+              clockos_ble_finder::on_advertisement(x.address_uint64(), x.get_rssi(), x.get_name(), millis());
+            }
+
+
+display:
+  - id: !extend clockos_display
+    pages:
+      - id: clockos_page_app_ble_finder
+        lambda: !include "ble_finder.cpp"
+
+
+graphical_display_menu:
+  id: clockos_menu_main
+  items:
+    - id: !extend clockos_menu_submenu_tools
+      items:
+        - type: command
+          text: ' BLE Finder '
+          on_value:
+            then:
+                - display_menu.hide: clockos_menu_main
+                - lambda: |-
+                    id(clockos_global_knob_press_handled) = true;
+                    id(clockos_global_feature_ble_finder_entered) = true;
+                    clockos_ble_finder::start();
+                - esp32_ble_tracker.start_scan:
+                    continuous: true
+                - display.page.show: clockos_page_app_ble_finder
+
+
+# Stop scanning once the page is no longer in front (hold-to-exit, Back, or
+# the menu opened over it)
+interval:
+  - interval: 500ms
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return clockos_ble_finder::scanning()
+                     && (id(clockos_menu_main).is_active()
+                         || id(clockos_display).get_active_page() != id(clockos_page_app_ble_finder));
+          then:
+            - lambda: 'clockos_ble_finder::stop();'
+            - esp32_ble_tracker.stop_scan:

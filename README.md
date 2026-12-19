@@ -10,6 +10,7 @@ ESPHome ClockOS is my work in progress project for an ESPHome based desk clock w
 - [Software](#software)
 - [Features](#features)
 - [Credits](#credits)
+- [Board setup](#board-setup)
 
 
 ## Hardware
@@ -31,14 +32,24 @@ ClockOS is built on the ESPHome platform.
 
 ## Features
 - Clock, alarm, stopwatch and countdown timer
+    - The default clock face shows a bell icon and the alarm time when the alarm is on
 - Games (Breakout and Snake)
 - Demos (examples of what can be done with graphics)
 - Floorplan (for controlling entities in the house)
+- Calculator
 - Settings
 - Display timeout
+- System screens: status (network and debug info), log viewer and an About page with a QR code
+- OTA progress screen while a firmware update is uploading
 
 ### Menu system
-The default screen is the Clock, and clicking the encoder opens the main menu, below is the menu hierarchy which outlines the current features of the project:
+The default screen is the Clock, and clicking the encoder opens the main menu.
+
+- **Turn** the encoder to move through the menu or change a value
+- **Press** to select an item
+- **Hold** the knob for 1 second to go back: in the menu it finishes editing a value or goes up one level (leaving the menu from the top level), and anywhere else it exits to the clock. A short rumble confirms the hold.
+
+Every menu also starts with a `⏴ Back` item, left out of the tree below. The menu hierarchy outlines the current features of the project:
 
     [ Main Menu ]
     ├── Clock ⏵
@@ -52,7 +63,7 @@ The default screen is the Clock, and clicking the encoder opens the main menu, b
     │   └── Timer
     ├── Games ⏵
     │   ├── Autoplay [OFF]
-    │   └── Demos ⏵
+    │   ├── Demos ⏵
     │   │   ├── DVD (bouncing DVD logo screensaver)
     │   │   ├── Spin (spinning ball animation)
     │   │   ├── Cat & Yarn
@@ -61,7 +72,7 @@ The default screen is the Clock, and clicking the encoder opens the main menu, b
     │   │   ├── Bunny Wiggle
     │   │   ├── Doodles
     │   │   ├── Text Input (WIP)
-    │   │   ├── Joystick test
+    │   │   ├── Joystick test (needs joystick)
     │   │   ├── Pixel paint
     │   │   └── Showcase
     │   ├── Breakout ⏵
@@ -79,19 +90,20 @@ The default screen is the Clock, and clicking the encoder opens the main menu, b
     ├── Tools ⏵
     │   ├── Turn off all lights
     │   ├── Floorplan
-    │   └── Scanner
+    │   └── Calc
     ├── Settings ⏵
     │   ├── Brightness [50.0]
     │   ├── Screen timeout [2.0]
     │   ├── Rumble [ON]
     │   ├── Sound [ON]
-    │   └── Volume [40.0]
-    ├── System ⏵
-    │   ├── Status
-    │   ├── WiFi [ON]
-    │   ├── Restart
-    │   └── Factory reset
-    └── Close
+    │   ├── Volume [40.0]
+    │   └── Wifi [ON]
+    └── System ⏵
+        ├── Status
+        ├── Logs
+        ├── About
+        ├── Restart
+        └── Factory Reset
 
 
 ### Games
@@ -131,3 +143,13 @@ Simple Snake clone, features:
     - Artistic supervision & motivation ❤️
     - Tokyo Bunny
     - Bunny Wiggle animation
+
+# Board setup
+A board config such as [main.yaml](main.yaml) sets `substitutions` for your hardware (chip variant, display, GPIO pins, Wi-Fi credentials) and includes the standard package set:
+
+```yaml
+packages:
+  - !include clockos/packages/defaults.yaml
+```
+
+[defaults.yaml](clockos/packages/defaults.yaml) lists every package a standard build loads. Optional input hardware (up/down buttons, A/B buttons, joystick) is commented out there. Uncomment the lines that match your wiring.

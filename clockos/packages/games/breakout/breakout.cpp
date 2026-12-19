@@ -110,11 +110,25 @@
         } else if (paddle_x + paddle_w > screen_w) {
             paddle_x = screen_w - paddle_w;
         }
-    } else if (knob_now != prev_knob && !id(clockos_knob).is_failed()) {
+    } else if (!std::isnan(knob_now) && knob_now != prev_knob && !id(clockos_knob).is_failed()) {
         // Encoder turned: map its absolute position across the screen width.
+        // Guard against NaN: a device whose encoder is never turned (e.g. a
+        // joystick-only build) reports a NaN state, and NaN != prev_knob is
+        // always true, so without this check the paddle position becomes NaN
+        // every frame and the paddle disappears.
         paddle_x = knob_now * ((float)(screen_w - paddle_w) / knob_max);
     }
     prev_knob = knob_now;
+
+    // Safety net: keep the paddle on-screen and never NaN, whatever the input
+    // path did, so it can't vanish or run off the edge.
+    if (std::isnan(paddle_x)) {
+        paddle_x = (screen_w - paddle_w) / 2.0f;
+    } else if (paddle_x < 0) {
+        paddle_x = 0;
+    } else if (paddle_x + paddle_w > screen_w) {
+        paddle_x = screen_w - paddle_w;
+    }
 
     int paddle_y = screen_h - paddle_h;
     bool paddle_hit = false;

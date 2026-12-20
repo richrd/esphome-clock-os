@@ -1,10 +1,10 @@
 |-
-    // ===== Tools > Colmi Ring: battery, live heart rate, SpO2 and today's history =====
+    // ===== Tools > Colmi Ring: battery, live heart rate, SpO2, today's history and sleep =====
     //
-    // Bottom row picks Heart / SpO2 / Today / Back:
+    // Bottom row picks HR / SpO2 / Today / Sleep / Back:
     //   * Rotate       -> move the selection
-    //   * Single press -> Heart, SpO2: start a measurement (press again to stop)
-    //                     Today: read today's history from the ring
+    //   * Single press -> HR, SpO2: start a measurement (press again to stop)
+    //                     Today, Sleep: read today's history and sleep from the ring
     //                     Back: back to the menu
     //   * Hold 1 s     -> exit to the clock (handled globally in hardware.yaml)
     //
@@ -24,7 +24,7 @@
     const cr::State &s = cr::state();
 
     // Bottom row tabs
-    enum { TAB_HEART, TAB_SPO2, TAB_TODAY, TAB_BACK, TAB_COUNT };
+    enum { TAB_HEART, TAB_SPO2, TAB_TODAY, TAB_SLEEP, TAB_BACK, TAB_COUNT };
     static int sel = TAB_HEART;
 
     if (id(clockos_global_feature_colmi_ring_entered)) {
@@ -51,7 +51,7 @@
         if (connected) {
             if (s.measuring != 0) {
                 id(clockos_script_colmi_ring_stop).execute();
-            } else if (sel == TAB_TODAY) {
+            } else if (sel == TAB_TODAY || sel == TAB_SLEEP) {
                 if (!cr::syncing()) {
                     id(clockos_script_colmi_ring_sync).execute();
                 }
@@ -87,13 +87,75 @@
         it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                  std::string(status).append(dots, '.').c_str());
         it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Close the phone app");
+    } else if ((sel == TAB_TODAY || sel == TAB_SLEEP) && cr::syncing()) {
+        // Sync running: which part
+        const char *part = s.sync == cr::Sync::ACTIVITY ? "Steps" : s.sync == cr::Sync::HR_LOG ? "Heart rate" : "Sleep";
+        it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
+                 std::string(part).append(dots, '.').c_str());
+        it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Syncing");
+    } else if (sel == TAB_SLEEP) {
+        // The most recent night: times and stage totals, then a hypnogram
+        const cr::Night &n = s.night;
+        if (s.measuring != 0) {
+            it.print(screen_w / 2, body_y + 10, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to stop measuring");
+        } else if (!s.sleep_synced) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
+                     s.sync == cr::Sync::FAILED ? "Sync failed" : "Not synced");
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to sync");
+        } else if (!n.valid) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER, "No sleep");
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Wear the ring overnight");
+        } else {
+            // Top line: bed and wake time (and which night, if not last night), time asleep
+            const int start = (n.start_min + 1440) % 1440;
+            char line[32];
+            if (n.days_ago == 0) {
+                snprintf(line, sizeof(line), "%02d:%02d-%02d:%02d", start / 60, start % 60,
+                         n.end_min / 60 % 24, n.end_min % 60);
+            } else {
+                snprintf(line, sizeof(line), "%02d:%02d-%02d:%02d %dd ago", start / 60, start % 60,
+                         n.end_min / 60 % 24, n.end_min % 60, n.days_ago);
+            }
+            it.print(0, body_y - 1, id(clockos_font_xxs), TextAlign::TOP_LEFT, line);
+            it.printf(screen_w, body_y - 1, id(clockos_font_xxs), TextAlign::TOP_RIGHT, "%dh%02d",
+                      n.asleep() / 60, n.asleep() % 60);
+
+            // Second line: deep, light, REM and awake, in h:mm
+            snprintf(line, sizeof(line), "D%d:%02d L%d:%02d R%d:%02d A%d:%02d", n.deep / 60, n.deep % 60,
+                     n.light / 60, n.light % 60, n.rem / 60, n.rem % 60, n.awake / 60, n.awake % 60);
+            it.print(screen_w / 2, body_y + 8, id(clockos_font_xxs), TextAlign::TOP_CENTER, line);
+
+            // Hypnogram across the night: awake on top, then REM, light, deep at the bottom
+            const int chart_top = body_y + 19;
+            const int chart_bottom = screen_h - 14;
+            const int level_h = std::max(2, (chart_bottom - chart_top) / 4);
+            int total = 0;
+            for (size_t i = 0; i < n.stage_count; i++) total += n.stages[i].minutes;
+            if (total > 0) {
+                int elapsed = 0;
+                int prev_y = -1;
+                for (size_t i = 0; i < n.stage_count; i++) {
+                    const cr::SleepStage &st = n.stages[i];
+                    const int level = st.stage == cr::STAGE_AWAKE ? 0
+                                    : st.stage == cr::STAGE_REM ? 1
+                                    : st.stage == cr::STAGE_LIGHT ? 2
+                                    : 3;
+                    const int y = chart_top + level * level_h;
+                    const int x0 = elapsed * screen_w / total;
+                    elapsed += st.minutes;
+                    const int x1 = std::max(x0 + 1, elapsed * screen_w / total);
+                    it.filled_rectangle(x0, y, x1 - x0, level_h - 1);
+                    // Connect to the previous stage
+                    if (prev_y >= 0 && prev_y != y) {
+                        it.vertical_line(x0, std::min(prev_y, y), std::abs(prev_y - y) + 1);
+                    }
+                    prev_y = y;
+                }
+            }
+        }
     } else if (sel == TAB_TODAY) {
         // Today's history: totals, then the heart-rate log as a chart
-        if (cr::syncing()) {
-            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
-                     std::string(s.sync == cr::Sync::ACTIVITY ? "Steps" : "Heart rate").append(dots, '.').c_str());
-            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Syncing today");
-        } else if (s.measuring != 0) {
+        if (s.measuring != 0) {
             it.print(screen_w / 2, body_y + 10, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to stop measuring");
         } else if (!s.synced) {
             it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
@@ -180,8 +242,8 @@
         it.print(screen_w / 2, body_y + 22, id(clockos_font_xxs), TextAlign::TOP_CENTER, hint.c_str());
     }
 
-    // Bottom row: Heart / SpO2 / Today / Back
-    static const char *labels[] = {"Heart", "SpO2", "Today", "Back"};
+    // Bottom row: HR / SpO2 / Today / Sleep / Back
+    static const char *labels[] = {"HR", "SpO2", "Today", "Sleep", "Back"};
     const int cell_w = screen_w / TAB_COUNT;
     it.horizontal_line(0, bottom_y - 1, screen_w);
     for (int i = 0; i < TAB_COUNT; i++) {

@@ -1,8 +1,9 @@
 # Tools > Colmi Ring: connect to a Colmi smart ring (R02/R06/R10 family) and
 # show its battery, live heart rate and SpO2 measured on demand, and today's
-# history (steps, distance, calories and the 5-minute heart-rate log).
+# history (steps, distance, calories and the 5-minute heart-rate log), and
+# last night's sleep (bed and wake time, light/deep/REM/awake minutes).
 #
-# History is read when you press on the Today tab. To read it every time the
+# History (sleep included) is read when you press on the Today or Sleep tab. To read it every time the
 # ring connects, turn on Settings > Ring auto sync (or the "Ring Auto Sync"
 # switch in Home Assistant).
 #
@@ -141,6 +142,41 @@ sensor:
       }
       return NAN;
 
+  # Replies from the ring's second service (sleep), in pieces; the lambda joins
+  # them and publishes last night to the sensors below. Older rings without
+  # this service just log a warning here.
+  - platform: ble_client
+    type: characteristic
+    id: clockos_colmi_ring_rx_big_data
+    internal: true
+    ble_client_id: clockos_colmi_ring_client
+    service_uuid: DE5BF728-D711-4E47-AF26-65E3012A5DC7
+    characteristic_uuid: DE5BF729-D711-4E47-AF26-65E3012A5DC7
+    notify: true
+    update_interval: never
+    lambda: |-
+      namespace cr = clockos_colmi_ring;
+      if (cr::on_big_data(x.data(), x.size()) != cr::Update::SLEEP_DONE) {
+        return NAN;
+      }
+      const cr::Night &n = cr::state().night;
+      if (!n.valid) {
+        ESP_LOGI("colmi_ring", "No sleep recorded");
+        return NAN;
+      }
+      ESP_LOGI("colmi_ring", "Sleep (%d days ago): %d min asleep, deep %d, light %d, REM %d, awake %d",
+               n.days_ago, n.asleep(), n.deep, n.light, n.rem, n.awake);
+      id(clockos_colmi_ring_sleep_duration).publish_state(n.asleep());
+      id(clockos_colmi_ring_sleep_deep).publish_state(n.deep);
+      id(clockos_colmi_ring_sleep_light).publish_state(n.light);
+      id(clockos_colmi_ring_sleep_rem).publish_state(n.rem);
+      id(clockos_colmi_ring_sleep_awake).publish_state(n.awake);
+      const int start = (n.start_min + 1440) % 1440;
+      char times[16];
+      snprintf(times, sizeof(times), "%02d:%02d-%02d:%02d", start / 60, start % 60, n.end_min / 60 % 24, n.end_min % 60);
+      id(clockos_colmi_ring_sleep_times).publish_state(times);
+      return NAN;
+
   - platform: template
     id: clockos_colmi_ring_battery
     name: "Ring Battery"
@@ -188,6 +224,48 @@ sensor:
     unit_of_measurement: "kcal"
     icon: "mdi:fire"
     state_class: total_increasing
+    accuracy_decimals: 0
+
+
+  # Last night's sleep, from the last sync
+  - platform: template
+    id: clockos_colmi_ring_sleep_duration
+    name: "Ring Sleep Duration"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_deep
+    name: "Ring Deep Sleep"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_light
+    name: "Ring Light Sleep"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_rem
+    name: "Ring REM Sleep"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_awake
+    name: "Ring Awake Time"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep-off"
     accuracy_decimals: 0
 
 
@@ -278,6 +356,20 @@ script:
                   - wait_until:
                       condition:
                         lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::HR_LOG;'
+                      timeout: 8s
+            # Sleep comes over the ring's second service, as one long reply
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::SLEEP;'
+                then:
+                  - ble_client.ble_write:
+                      id: clockos_colmi_ring_client
+                      service_uuid: DE5BF728-D711-4E47-AF26-65E3012A5DC7
+                      characteristic_uuid: DE5BF72A-D711-4E47-AF26-65E3012A5DC7
+                      value: !lambda 'return clockos_colmi_ring::sleep_request();'
+                  - wait_until:
+                      condition:
+                        lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::SLEEP;'
                       timeout: 8s
             - lambda: |-
                 if (clockos_colmi_ring::syncing()) {
@@ -415,6 +507,12 @@ text_sensor:
     id: clockos_colmi_ring_status
     name: "Ring Status"
     icon: "mdi:ring"
+
+  # Last night's bed and wake time, e.g. "23:14-07:02"
+  - platform: template
+    id: clockos_colmi_ring_sleep_times
+    name: "Ring Sleep Times"
+    icon: "mdi:bed-clock"
 
 
 button:

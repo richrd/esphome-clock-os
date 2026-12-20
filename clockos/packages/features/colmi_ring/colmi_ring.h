@@ -12,6 +12,10 @@
 //   * A reply has the command byte of its request; bit 7 set means an error.
 //   * The ring's clock runs on local time (as Gadgetbridge sets it), so its
 //     days start at local midnight.
+//   * Larger history (sleep) uses a second service, DE5BF728-D711-4E47-AF26-65E3012A5DC7:
+//     a raw request (no padding or checksum) is written to DE5BF72A-..., and the
+//     reply comes back on DE5BF729-..., split over several notifications:
+//     [0xBC, type, length uint16 LE, 2 more bytes, then `length` bytes of data].
 
 #include <algorithm>
 #include <cstddef>
@@ -91,8 +95,42 @@ inline std::vector<uint8_t> hr_log_packet(int year, int month, int day) {
   return packet(CMD_HR_LOG, {(uint8_t) ts, (uint8_t) (ts >> 8), (uint8_t) (ts >> 16), (uint8_t) (ts >> 24)});
 }
 
-// History sync: today's activity first, then today's heart-rate log
-enum class Sync : uint8_t { IDLE, ACTIVITY, HR_LOG, DONE, FAILED };
+static constexpr uint8_t BIG_DATA = 0xBC;
+static constexpr uint8_t BIG_DATA_SLEEP = 0x27;
+
+// Request every night of sleep the ring has stored
+inline std::vector<uint8_t> sleep_request() { return {BIG_DATA, BIG_DATA_SLEEP, 0x01, 0x00, 0xFF, 0x00, 0xFF}; }
+
+// Sleep stages as the ring reports them
+static constexpr uint8_t STAGE_LIGHT = 2;
+static constexpr uint8_t STAGE_DEEP = 3;
+static constexpr uint8_t STAGE_REM = 4;
+static constexpr uint8_t STAGE_AWAKE = 5;
+
+static constexpr size_t MAX_SLEEP_STAGES = 96;
+static constexpr size_t MAX_BIG_DATA = 2048;
+
+struct SleepStage {
+  uint8_t stage;
+  uint8_t minutes;
+};
+
+// One night: start and end in minutes from midnight of the day it ended
+// (start is negative when it began before midnight)
+struct Night {
+  bool valid = false;
+  int days_ago = 0;  // 0 = ended today
+  int start_min = 0;
+  int end_min = 0;
+  SleepStage stages[MAX_SLEEP_STAGES] = {};
+  size_t stage_count = 0;
+  int light = 0, deep = 0, rem = 0, awake = 0;  // minutes per stage
+
+  int asleep() const { return light + deep + rem; }
+};
+
+// History sync: today's activity, then today's heart-rate log, then sleep
+enum class Sync : uint8_t { IDLE, ACTIVITY, HR_LOG, SLEEP, DONE, FAILED };
 
 struct State {
   bool page_open = false;   // the page has the ring client enabled
@@ -123,6 +161,12 @@ struct State {
 
   uint8_t hr_log[HR_LOG_SLOTS] = {};
   int hr_log_packets = 0;           // total packets announced by the log's header
+
+  // ---- Sleep ----
+  bool sleep_synced = false;        // the ring answered the sleep request at least once
+  Night night;                      // the most recent night
+  std::vector<uint8_t> big_data;    // second-service reply being put back together
+  size_t big_data_size = 0;         // its full size, header included
 };
 
 inline State &state() {
@@ -131,7 +175,7 @@ inline State &state() {
 }
 
 // What a notification changed, so the YAML can publish to sensors
-enum class Update { NONE, BATTERY, HEART_RATE, SPO2, ERROR, ACTIVITY_DONE, HR_LOG_DONE };
+enum class Update { NONE, BATTERY, HEART_RATE, SPO2, ERROR, ACTIVITY_DONE, HR_LOG_DONE, SLEEP_DONE };
 
 inline Update on_activity(const uint8_t *data) {
   State &s = state();
@@ -166,7 +210,7 @@ inline Update on_hr_log(const uint8_t *data) {
   if (s.sync != Sync::HR_LOG) return Update::NONE;
   const uint8_t index = data[1];
   if (index == 0xFF) {  // no log for today
-    s.sync = Sync::DONE;
+    s.sync = Sync::SLEEP;
     s.synced = true;
     return Update::HR_LOG_DONE;
   }
@@ -187,11 +231,80 @@ inline Update on_hr_log(const uint8_t *data) {
     s.hr_log[slot] = data[i];
   }
   if (s.hr_log_packets > 0 && index + 1 >= s.hr_log_packets) {
-    s.sync = Sync::DONE;
+    s.sync = Sync::SLEEP;
     s.synced = true;
     return Update::HR_LOG_DONE;
   }
   return Update::NONE;
+}
+
+// Sleep reply: [days in reply], then for each night: [days ago, night length,
+// start uint16 LE, end uint16 LE (minutes after midnight), (stage, minutes)...],
+// where the night length counts the start, end and stage bytes.
+// Keeps the most recent night.
+inline void parse_sleep(const uint8_t *data, size_t len) {
+  State &s = state();
+  s.night = Night();
+  if (len < 7) return;  // no sleep stored
+  const int nights = data[6];
+  size_t i = 7;
+  for (int n = 0; n < nights && i + 6 <= len; n++) {
+    const int days_ago = data[i];
+    const size_t night_len = data[i + 1];
+    const int start = data[i + 2] | (data[i + 3] << 8);
+    const int end = data[i + 4] | (data[i + 5] << 8);
+    const size_t stages_from = i + 6;
+    const size_t next = i + 2 + night_len;
+    if (night_len < 4 || next > len) break;  // truncated or corrupt
+    i = next;
+    if (s.night.valid && days_ago >= s.night.days_ago) continue;  // older than the one we have
+
+    Night night;
+    night.valid = true;
+    night.days_ago = days_ago;
+    night.start_min = start > end ? start - 1440 : start;  // began before midnight
+    night.end_min = end;
+    for (size_t j = stages_from; j + 1 < next && night.stage_count < MAX_SLEEP_STAGES; j += 2) {
+      const SleepStage st{data[j], data[j + 1]};
+      if (st.minutes == 0) continue;
+      night.stages[night.stage_count++] = st;
+      switch (st.stage) {
+        case STAGE_LIGHT: night.light += st.minutes; break;
+        case STAGE_DEEP: night.deep += st.minutes; break;
+        case STAGE_REM: night.rem += st.minutes; break;
+        case STAGE_AWAKE: night.awake += st.minutes; break;
+        default: break;
+      }
+    }
+    s.night = night;
+  }
+}
+
+// A notification from the second service. Pieces are joined until the whole
+// reply has arrived; only sleep is requested, and only while syncing.
+inline Update on_big_data(const uint8_t *data, size_t len) {
+  State &s = state();
+  if (s.sync != Sync::SLEEP) {
+    s.big_data.clear();
+    return Update::NONE;
+  }
+  if (s.big_data.empty()) {
+    if (len < 6 || data[0] != BIG_DATA) return Update::NONE;
+    s.big_data_size = 6 + (size_t) (data[2] | (data[3] << 8));
+    if (s.big_data_size > MAX_BIG_DATA) return Update::NONE;
+    s.big_data.reserve(s.big_data_size);
+  }
+  s.big_data.insert(s.big_data.end(), data, data + len);
+  if (s.big_data.size() < s.big_data_size) return Update::NONE;
+
+  const uint8_t type = s.big_data[1];
+  if (type == BIG_DATA_SLEEP) parse_sleep(s.big_data.data(), s.big_data_size);
+  s.big_data.clear();
+  s.big_data.shrink_to_fit();
+  if (type != BIG_DATA_SLEEP) return Update::NONE;
+  s.sleep_synced = true;
+  s.sync = Sync::DONE;
+  return Update::SLEEP_DONE;
 }
 
 inline Update on_notify(const uint8_t *data, size_t len) {
@@ -297,15 +410,19 @@ inline void begin_sync(int year, int month, int day, int hour, int minute) {
   s.distance_m = 0;
   memset(s.hr_log, 0, sizeof(s.hr_log));
   s.hr_log_packets = 0;
+  s.big_data.clear();
 }
 
 inline bool syncing() {
   const Sync v = state().sync;
-  return v == Sync::ACTIVITY || v == Sync::HR_LOG;
+  return v == Sync::ACTIVITY || v == Sync::HR_LOG || v == Sync::SLEEP;
 }
 
 // A step of the sync timed out: give up on the rest
-inline void fail_sync() { state().sync = Sync::FAILED; }
+inline void fail_sync() {
+  state().sync = Sync::FAILED;
+  state().big_data.clear();
+}
 
 // Lowest, highest and latest logged heart rate today (0 when there are none)
 struct HrSummary {

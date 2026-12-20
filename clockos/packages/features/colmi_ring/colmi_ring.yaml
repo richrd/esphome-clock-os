@@ -1,5 +1,10 @@
 # Tools > Colmi Ring: connect to a Colmi smart ring (R02/R06/R10 family) and
-# show its battery, plus live heart rate and SpO2 measured on demand.
+# show its battery, live heart rate and SpO2 measured on demand, and today's
+# history (steps, distance, calories and the 5-minute heart-rate log).
+#
+# History is read when you press on the Today tab. To read it every time the
+# ring connects, turn on Settings > Ring auto sync (or the "Ring Auto Sync"
+# switch in Home Assistant).
 #
 # The ring is only connected while the page is open: the menu entry enables the
 # BLE client and starts a scan, and the interval below disconnects once the page
@@ -113,6 +118,18 @@ sensor:
         case cr::Update::ERROR:
           ESP_LOGW("colmi_ring", "Reading error %d (is the ring being worn?)", cr::state().error);
           break;
+        case cr::Update::ACTIVITY_DONE:
+          ESP_LOGI("colmi_ring", "Today: %u steps, %u m, %u cal", (unsigned) cr::state().steps,
+                   (unsigned) cr::state().distance_m, (unsigned) cr::state().calories);
+          id(clockos_colmi_ring_steps).publish_state(cr::state().steps);
+          id(clockos_colmi_ring_distance).publish_state(cr::state().distance_m);
+          id(clockos_colmi_ring_calories).publish_state(cr::state().calories / 1000.0f);
+          break;
+        case cr::Update::HR_LOG_DONE: {
+          const cr::HrSummary hr = cr::hr_summary();
+          ESP_LOGI("colmi_ring", "Heart-rate log: %d-%d bpm, latest %d", hr.min, hr.max, hr.latest);
+          break;
+        }
         default:
           break;
       }
@@ -142,25 +159,64 @@ sensor:
     state_class: measurement
     accuracy_decimals: 0
 
+  # Today's totals, from the last history sync
+  - platform: template
+    id: clockos_colmi_ring_steps
+    name: "Ring Steps Today"
+    unit_of_measurement: "steps"
+    icon: "mdi:walk"
+    state_class: total_increasing
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_distance
+    name: "Ring Distance Today"
+    unit_of_measurement: "m"
+    device_class: distance
+    state_class: total_increasing
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_calories
+    name: "Ring Calories Today"
+    unit_of_measurement: "kcal"
+    icon: "mdi:fire"
+    state_class: total_increasing
+    accuracy_decimals: 0
+
+
+switch:
+  # Read today's history every time the ring connects (otherwise only on a
+  # press on the Today tab). Off by default.
+  - platform: template
+    id: clockos_switch_colmi_ring_auto_sync
+    name: "Ring Auto Sync"
+    icon: "mdi:sync"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
 
 script:
-  # Just connected: set the ring's clock (if ours is synced) and ask for the battery.
-  # The short delays let notifications get registered before replies arrive.
+  # Just connected: set the ring's clock (if ours is synced), ask for the battery,
+  # and read today's history if auto sync is on. The short delays let
+  # notifications get registered before replies arrive.
   - id: clockos_script_colmi_ring_on_connect
     mode: restart
     then:
       - delay: 1s
       - if:
           condition:
-            lambda: 'return id(clockos_time_sntp).utcnow().is_valid() || id(clockos_time_ha).utcnow().is_valid();'
+            lambda: 'return id(clockos_time_sntp).now().is_valid() || id(clockos_time_ha).now().is_valid();'
           then:
             - ble_client.ble_write:
                 id: clockos_colmi_ring_client
                 service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
                 characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                # The ring keeps local time, so its days start at local midnight
                 value: !lambda |-
-                  auto t = id(clockos_time_sntp).utcnow();
-                  if (!t.is_valid()) t = id(clockos_time_ha).utcnow();
+                  auto t = id(clockos_time_sntp).now();
+                  if (!t.is_valid()) t = id(clockos_time_ha).now();
                   return clockos_colmi_ring::set_time_packet(t.year, t.month, t.day_of_month,
                                                              t.hour, t.minute, t.second);
             - delay: 300ms
@@ -169,6 +225,60 @@ script:
           service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
           characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
           value: !lambda 'return clockos_colmi_ring::battery_packet();'
+      - if:
+          condition:
+            switch.is_on: clockos_switch_colmi_ring_auto_sync
+          then:
+            - delay: 300ms
+            - script.execute: clockos_script_colmi_ring_sync
+
+  # Read today's history: activity totals first, then the heart-rate log.
+  # Replies are parsed in colmi_ring.h as they arrive; each step gives up if
+  # the ring stops answering.
+  - id: clockos_script_colmi_ring_sync
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return id(clockos_time_sntp).now().is_valid() || id(clockos_time_ha).now().is_valid();'
+          then:
+            - lambda: |-
+                auto t = id(clockos_time_sntp).now();
+                if (!t.is_valid()) t = id(clockos_time_ha).now();
+                clockos_colmi_ring::begin_sync(t.year, t.month, t.day_of_month, t.hour, t.minute);
+            - ble_client.ble_write:
+                id: clockos_colmi_ring_client
+                service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                value: !lambda 'return clockos_colmi_ring::activity_packet(0);'
+            - wait_until:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::ACTIVITY;'
+                timeout: 5s
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::HR_LOG;'
+                then:
+                  - ble_client.ble_write:
+                      id: clockos_colmi_ring_client
+                      service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                      characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                      value: !lambda |-
+                        const auto &s = clockos_colmi_ring::state();
+                        return clockos_colmi_ring::hr_log_packet(s.sync_year, s.sync_month, s.sync_day);
+                  - wait_until:
+                      condition:
+                        lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::HR_LOG;'
+                      timeout: 8s
+            - lambda: |-
+                if (clockos_colmi_ring::syncing()) {
+                  ESP_LOGW("colmi_ring", "History sync timed out");
+                  clockos_colmi_ring::fail_sync();
+                }
+          else:
+            - lambda: |-
+                ESP_LOGW("colmi_ring", "Can't sync history before the clock knows the time");
+                clockos_colmi_ring::fail_sync();
 
   # Start a live measurement (type: 1 = heart rate, 3 = SpO2)
   - id: clockos_script_colmi_ring_measure
@@ -236,6 +346,14 @@ graphical_display_menu:
                 - esp32_ble_tracker.start_scan:
                     continuous: true
                 - display.page.show: clockos_page_app_colmi_ring
+    - id: !extend clockos_menu_submenu_settings
+      items:
+        - type: command
+          text: !lambda |-
+            return std::string(" Ring auto sync [") + (id(clockos_switch_colmi_ring_auto_sync).state ? "ON" : "OFF") + "]";
+          on_value:
+            then:
+              - switch.toggle: clockos_switch_colmi_ring_auto_sync
 
 
 interval:

@@ -10,9 +10,12 @@
 //   * Every packet is 16 bytes: [command, 14 data bytes, checksum], where the
 //     checksum is the low byte of the sum of the first 15 bytes.
 //   * A reply has the command byte of its request; bit 7 set means an error.
+//   * The ring's clock runs on local time (as Gadgetbridge sets it), so its
+//     days start at local midnight.
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <vector>
 
@@ -20,6 +23,8 @@ namespace clockos_colmi_ring {
 
 static constexpr uint8_t CMD_SET_TIME = 0x01;
 static constexpr uint8_t CMD_BATTERY = 0x03;
+static constexpr uint8_t CMD_HR_LOG = 0x15;          // data: local midnight, uint32 LE
+static constexpr uint8_t CMD_ACTIVITY = 0x43;        // data: [days ago, 0x0F, 0x00, 0x5F, 0x01]
 static constexpr uint8_t CMD_REAL_TIME = 0x69;       // data: [type, action]
 static constexpr uint8_t CMD_REAL_TIME_STOP = 0x6A;  // data: [type, 0, 0]
 
@@ -31,6 +36,10 @@ static constexpr uint8_t TYPE_SPO2 = 0x03;
 // A measurement ends after this many good readings, or after the timeout
 static constexpr int SAMPLES_WANTED = 6;
 static constexpr uint32_t MEASURE_TIMEOUT_MS = 45000;
+
+// The heart-rate log has one byte per 5 minutes of the day (0 = no reading)
+static constexpr int HR_LOG_MINUTES = 5;
+static constexpr int HR_LOG_SLOTS = 24 * 60 / HR_LOG_MINUTES;
 
 inline std::vector<uint8_t> packet(uint8_t command, std::initializer_list<uint8_t> data = {}) {
   std::vector<uint8_t> p(16, 0);
@@ -47,8 +56,19 @@ inline std::vector<uint8_t> packet(uint8_t command, std::initializer_list<uint8_
 }
 
 inline uint8_t bcd(int v) { return (uint8_t) (((v / 10) % 10) << 4 | (v % 10)); }
+inline int from_bcd(uint8_t b) { return (b >> 4) * 10 + (b & 0x0F); }
 
-// Time is sent as UTC, in BCD. The last byte picks the ring's language (1 = English).
+// Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm)
+inline int32_t days_from_civil(int y, int m, int d) {
+  y -= m <= 2;
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const int yoe = y - era * 400;
+  const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
+// Local time, in BCD. The last byte picks the ring's language (1 = English).
 inline std::vector<uint8_t> set_time_packet(int year, int month, int day, int hour, int minute, int second) {
   return packet(CMD_SET_TIME,
                 {bcd(year % 100), bcd(month), bcd(day), bcd(hour), bcd(minute), bcd(second), 0x01});
@@ -60,6 +80,19 @@ inline std::vector<uint8_t> start_packet(uint8_t type) { return packet(CMD_REAL_
 
 inline std::vector<uint8_t> stop_packet(uint8_t type) { return packet(CMD_REAL_TIME_STOP, {type, 0, 0}); }
 
+inline std::vector<uint8_t> activity_packet(uint8_t days_ago) {
+  return packet(CMD_ACTIVITY, {days_ago, 0x0F, 0x00, 0x5F, 0x01});
+}
+
+// The day is named by its local midnight, counted as if local time were UTC
+inline std::vector<uint8_t> hr_log_packet(int year, int month, int day) {
+  const uint32_t ts = (uint32_t) days_from_civil(year, month, day) * 86400u;
+  return packet(CMD_HR_LOG, {(uint8_t) ts, (uint8_t) (ts >> 8), (uint8_t) (ts >> 16), (uint8_t) (ts >> 24)});
+}
+
+// History sync: today's activity first, then today's heart-rate log
+enum class Sync : uint8_t { IDLE, ACTIVITY, HR_LOG, DONE, FAILED };
+
 struct State {
   bool page_open = false;   // the page has the ring client enabled
   int battery = -1;         // percent, -1 = unknown
@@ -70,8 +103,22 @@ struct State {
   uint32_t measure_started_ms = 0;
   int error = 0;            // error code from the last reading (0 = none)
 
-  int heart_rate = 0;       // last good reading, 0 = none yet
+  int heart_rate = 0;       // last good live reading, 0 = none yet
   int spo2 = 0;
+
+  // ---- Today's history ----
+  Sync sync = Sync::IDLE;
+  bool synced = false;              // today's history has been read at least once
+  int sync_year = 0, sync_month = 0, sync_day = 0;
+  int sync_minute_of_day = 0;       // log slots after this are stale and ignored
+
+  bool calories_x10 = false;        // newer firmware reports calories in tens
+  uint32_t steps = 0;
+  uint32_t calories = 0;            // small calories (cal); kcal = calories / 1000
+  uint32_t distance_m = 0;
+
+  uint8_t hr_log[HR_LOG_SLOTS] = {};
+  int hr_log_packets = 0;           // total packets announced by the log's header
 };
 
 inline State &state() {
@@ -80,7 +127,68 @@ inline State &state() {
 }
 
 // What a notification changed, so the YAML can publish to sensors
-enum class Update { NONE, BATTERY, HEART_RATE, SPO2, ERROR };
+enum class Update { NONE, BATTERY, HEART_RATE, SPO2, ERROR, ACTIVITY_DONE, HR_LOG_DONE };
+
+inline Update on_activity(const uint8_t *data) {
+  State &s = state();
+  if (s.sync != Sync::ACTIVITY) return Update::NONE;
+  if (data[1] == 0xFF) {  // nothing recorded today
+    s.sync = Sync::HR_LOG;
+    return Update::ACTIVITY_DONE;
+  }
+  if (data[1] == 0xF0) {  // header
+    s.calories_x10 = data[3] == 1;
+    return Update::NONE;
+  }
+  // One record per 15 minutes: [year, month, day] in BCD, slot, packet index, packet count,
+  // then calories, steps and distance (metres) as uint16 LE
+  const bool today = 2000 + from_bcd(data[1]) == s.sync_year && from_bcd(data[2]) == s.sync_month &&
+                     from_bcd(data[3]) == s.sync_day;
+  if (today) {
+    const uint32_t cal = data[7] | (data[8] << 8);
+    s.calories += s.calories_x10 ? cal * 10 : cal;
+    s.steps += data[9] | (data[10] << 8);
+    s.distance_m += data[11] | (data[12] << 8);
+  }
+  if (data[5] + 1 >= data[6]) {
+    s.sync = Sync::HR_LOG;
+    return Update::ACTIVITY_DONE;
+  }
+  return Update::NONE;
+}
+
+inline Update on_hr_log(const uint8_t *data) {
+  State &s = state();
+  if (s.sync != Sync::HR_LOG) return Update::NONE;
+  const uint8_t index = data[1];
+  if (index == 0xFF) {  // no log for today
+    s.sync = Sync::DONE;
+    s.synced = true;
+    return Update::HR_LOG_DONE;
+  }
+  if (index == 0) {  // header: [2] = packet count, [3] = minutes per slot
+    s.hr_log_packets = data[2];
+    return Update::NONE;
+  }
+  // Packet 1 has the log's start time in bytes 2-5, then 9 readings;
+  // later packets have 13 readings each
+  const int first_byte = index == 1 ? 6 : 2;
+  const int first_slot = index == 1 ? 0 : 9 + (index - 2) * 13;
+  for (int i = first_byte; i < 15; i++) {
+    const int slot = first_slot + (i - first_byte);
+    if (slot >= HR_LOG_SLOTS) break;
+    // The ring doesn't clear slots it hasn't reached yet: anything after now
+    // is left over from an earlier day
+    if (slot * HR_LOG_MINUTES > s.sync_minute_of_day) break;
+    s.hr_log[slot] = data[i];
+  }
+  if (s.hr_log_packets > 0 && index + 1 >= s.hr_log_packets) {
+    s.sync = Sync::DONE;
+    s.synced = true;
+    return Update::HR_LOG_DONE;
+  }
+  return Update::NONE;
+}
 
 inline Update on_notify(const uint8_t *data, size_t len) {
   if (len < 16) return Update::NONE;
@@ -113,6 +221,12 @@ inline Update on_notify(const uint8_t *data, size_t len) {
       return Update::NONE;
     }
 
+    case CMD_ACTIVITY:
+      return on_activity(data);
+
+    case CMD_HR_LOG:
+      return on_hr_log(data);
+
     default:
       return Update::NONE;
   }
@@ -135,11 +249,52 @@ inline bool measure_finished(uint32_t now) {
 
 inline void end_measure() { state().measuring = 0; }
 
+// Start a history sync for the given local date and time of day
+inline void begin_sync(int year, int month, int day, int hour, int minute) {
+  State &s = state();
+  s.sync = Sync::ACTIVITY;
+  s.sync_year = year;
+  s.sync_month = month;
+  s.sync_day = day;
+  s.sync_minute_of_day = hour * 60 + minute;
+  s.calories_x10 = false;
+  s.steps = 0;
+  s.calories = 0;
+  s.distance_m = 0;
+  memset(s.hr_log, 0, sizeof(s.hr_log));
+  s.hr_log_packets = 0;
+}
+
+inline bool syncing() {
+  const Sync v = state().sync;
+  return v == Sync::ACTIVITY || v == Sync::HR_LOG;
+}
+
+// A step of the sync timed out: give up on the rest
+inline void fail_sync() { state().sync = Sync::FAILED; }
+
+// Lowest, highest and latest logged heart rate today (0 when there are none)
+struct HrSummary {
+  int min = 0, max = 0, latest = 0;
+};
+
+inline HrSummary hr_summary() {
+  HrSummary r;
+  for (uint8_t v : state().hr_log) {
+    if (v == 0) continue;
+    if (r.min == 0 || v < r.min) r.min = v;
+    if (v > r.max) r.max = v;
+    r.latest = v;
+  }
+  return r;
+}
+
 inline void reset_connection() {
   State &s = state();
   s.battery = -1;
   s.charging = false;
   s.measuring = 0;
+  if (syncing()) s.sync = Sync::FAILED;
 }
 
 }  // namespace clockos_colmi_ring

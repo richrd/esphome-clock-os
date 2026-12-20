@@ -1,9 +1,11 @@
 |-
-    // ===== Tools > Colmi Ring: battery, live heart rate and SpO2 =====
+    // ===== Tools > Colmi Ring: battery, live heart rate, SpO2 and today's history =====
     //
-    // Bottom row picks Heart / SpO2 / Back:
+    // Bottom row picks Heart / SpO2 / Today / Back:
     //   * Rotate       -> move the selection
-    //   * Single press -> start a measurement (press again to stop), or go Back
+    //   * Single press -> Heart, SpO2: start a measurement (press again to stop)
+    //                     Today: read today's history from the ring
+    //                     Back: back to the menu
     //   * Hold 1 s     -> exit to the clock (handled globally in hardware.yaml)
     //
     // Connecting and disconnecting are handled in colmi_ring.yaml; protocol and
@@ -21,12 +23,13 @@
     const uint32_t now = millis();
     const cr::State &s = cr::state();
 
-    // 0 = Heart, 1 = SpO2, 2 = Back
-    static int sel = 0;
+    // Bottom row tabs
+    enum { TAB_HEART, TAB_SPO2, TAB_TODAY, TAB_BACK, TAB_COUNT };
+    static int sel = TAB_HEART;
 
     if (id(clockos_global_feature_colmi_ring_entered)) {
         id(clockos_global_feature_colmi_ring_entered) = false;
-        sel = 0;
+        sel = TAB_HEART;
     }
 
     // Consume this frame's input
@@ -38,24 +41,28 @@
     const ClientState link = id(clockos_colmi_ring_client).state();
     const bool connected = link == ClientState::ESTABLISHED;
 
-    sel = std::max(0, std::min(2, sel + dir));
+    sel = std::max(0, std::min(TAB_COUNT - 1, sel + dir));
 
     if (pressed) {
-        if (sel == 2) {
+        if (sel == TAB_BACK) {
             id(clockos_script_back_to_menu).execute();
             return;
         }
         if (connected) {
             if (s.measuring != 0) {
                 id(clockos_script_colmi_ring_stop).execute();
+            } else if (sel == TAB_TODAY) {
+                if (!cr::syncing()) {
+                    id(clockos_script_colmi_ring_sync).execute();
+                }
             } else {
-                id(clockos_script_colmi_ring_measure).execute(sel == 0 ? cr::TYPE_HEART_RATE : cr::TYPE_SPO2);
+                id(clockos_script_colmi_ring_measure).execute(sel == TAB_HEART ? cr::TYPE_HEART_RATE : cr::TYPE_SPO2);
             }
         }
     }
 
-    // A measurement takes a while with hands off the knob: keep the screen on
-    if (s.measuring != 0) {
+    // Measuring and syncing take a while with hands off the knob: keep the screen on
+    if (s.measuring != 0 || cr::syncing()) {
         id(clockos_last_activity_millis) = now;
     }
 
@@ -80,7 +87,60 @@
         it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                  std::string(status).append(dots, '.').c_str());
         it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Close the phone app");
-    } else if (sel == 2) {
+    } else if (sel == TAB_TODAY) {
+        // Today's history: totals, then the heart-rate log as a chart
+        if (cr::syncing()) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
+                     std::string(s.sync == cr::Sync::ACTIVITY ? "Steps" : "Heart rate").append(dots, '.').c_str());
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Syncing today");
+        } else if (s.measuring != 0) {
+            it.print(screen_w / 2, body_y + 10, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to stop measuring");
+        } else if (!s.synced) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
+                     s.sync == cr::Sync::FAILED ? "Sync failed" : "Not synced");
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to sync");
+        } else {
+            it.printf(0, body_y - 1, id(clockos_font_xxs), TextAlign::TOP_LEFT, "%u steps", (unsigned) s.steps);
+            it.printf(screen_w, body_y - 1, id(clockos_font_xxs), TextAlign::TOP_RIGHT, "%.1f km",
+                      s.distance_m / 1000.0f);
+            const cr::HrSummary hr = cr::hr_summary();
+            it.printf(0, body_y + 8, id(clockos_font_xxs), TextAlign::TOP_LEFT, "%u kcal",
+                      (unsigned) ((s.calories + 500) / 1000));
+            if (hr.max > 0) {
+                it.printf(screen_w, body_y + 8, id(clockos_font_xxs), TextAlign::TOP_RIGHT, "HR %d-%d", hr.min, hr.max);
+            } else {
+                it.print(screen_w, body_y + 8, id(clockos_font_xxs), TextAlign::TOP_RIGHT, "No HR log");
+            }
+
+            // Chart: one column per few 5-minute slots (highest reading in each),
+            // scaled between today's lowest and highest
+            const int chart_top = body_y + 18;
+            const int chart_bottom = screen_h - 14;
+            const int chart_h = chart_bottom - chart_top;
+            if (hr.max > 0 && chart_h > 2) {
+                const int lo = hr.min - 5;
+                const int span = std::max(1, hr.max - lo);
+                for (int x = 0; x < screen_w; x++) {
+                    const int from = x * cr::HR_LOG_SLOTS / screen_w;
+                    const int to = std::max(from + 1, (x + 1) * cr::HR_LOG_SLOTS / screen_w);
+                    int peak = 0;
+                    for (int i = from; i < to; i++) {
+                        peak = std::max(peak, (int) s.hr_log[i]);
+                    }
+                    if (peak == 0) continue;
+                    const int h = std::max(1, (peak - lo) * chart_h / span);
+                    it.vertical_line(x, chart_bottom - h, h);
+                }
+                // Dotted baseline, with ticks every 6 hours
+                for (int x = 0; x < screen_w; x += 2) {
+                    it.draw_pixel_at(x, chart_bottom);
+                }
+                for (int hour = 6; hour < 24; hour += 6) {
+                    it.vertical_line(hour * screen_w / 24, chart_bottom - 1, 3);
+                }
+            }
+        }
+    } else if (sel == TAB_BACK) {
         // Back selected: summary of the last readings
         it.printf(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                   s.heart_rate > 0 ? "Heart %d bpm" : "Heart --", s.heart_rate);
@@ -88,13 +148,13 @@
                   s.spo2 > 0 ? "SpO2 %d%%" : "SpO2 --", s.spo2);
     } else {
         // Reading for the selected measurement
-        const uint8_t type = sel == 0 ? cr::TYPE_HEART_RATE : cr::TYPE_SPO2;
-        const int value = sel == 0 ? s.heart_rate : s.spo2;
+        const uint8_t type = sel == TAB_HEART ? cr::TYPE_HEART_RATE : cr::TYPE_SPO2;
+        const int value = sel == TAB_HEART ? s.heart_rate : s.spo2;
         const bool this_running = s.measuring == type;
 
         if (value > 0) {
             it.printf(screen_w / 2, body_y - 2, id(clockos_font_lg), TextAlign::TOP_CENTER,
-                      sel == 0 ? "%d bpm" : "%d%%", value);
+                      sel == TAB_HEART ? "%d bpm" : "%d%%", value);
         } else {
             it.print(screen_w / 2, body_y - 2, id(clockos_font_lg), TextAlign::TOP_CENTER, "--");
         }
@@ -120,15 +180,15 @@
         it.print(screen_w / 2, body_y + 22, id(clockos_font_xxs), TextAlign::TOP_CENTER, hint.c_str());
     }
 
-    // Bottom row: Heart / SpO2 / Back
-    static const char *labels[] = {"Heart", "SpO2", "Back"};
-    const int cell_w = screen_w / 3;
+    // Bottom row: Heart / SpO2 / Today / Back
+    static const char *labels[] = {"Heart", "SpO2", "Today", "Back"};
+    const int cell_w = screen_w / TAB_COUNT;
     it.horizontal_line(0, bottom_y - 1, screen_w);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < TAB_COUNT; i++) {
         const int x = i * cell_w;
         const bool selected = i == sel;
         if (selected) {
-            it.filled_rectangle(x, bottom_y, i == 2 ? screen_w - x : cell_w, screen_h - bottom_y);
+            it.filled_rectangle(x, bottom_y, i == TAB_COUNT - 1 ? screen_w - x : cell_w, screen_h - bottom_y);
         }
         it.print(x + cell_w / 2, bottom_y + 1, id(clockos_font_xxs), selected ? COLOR_OFF : COLOR_ON,
                  TextAlign::TOP_CENTER, labels[i]);

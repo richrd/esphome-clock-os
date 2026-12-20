@@ -35,7 +35,7 @@ ClockOS is built on the ESPHome platform.
     - The default clock face shows a bell icon and the alarm time when the alarm is on
 - Games (Breakout and Snake)
 - Demos (examples of what can be done with graphics)
-- Floorplan (for controlling entities in the house: press to toggle, or press then turn to dim lights marked dimmable)
+- Floorplan (for controlling entities in the house: press to toggle, or press then turn to dim or change the color of lights marked for it)
 - Calculator
 - Settings
 - Display timeout

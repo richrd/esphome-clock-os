@@ -42,6 +42,26 @@ script:
             entity_id: !lambda 'return entity_id;'
             brightness_step_pct: !lambda 'return esphome::to_string(step_pct);'
 
+  # Set a light's color as hue (0-359) and saturation (0-100; 0 = white).
+  # hs_color must reach HA as a list, and plain `data:` values arrive as
+  # strings, so it goes through data_template, which HA renders and parses.
+  - id: clockos_script_floorplan_set_color
+    mode: queued
+    parameters:
+      entity_id: string
+      hue: int
+      saturation: int
+    then:
+      - homeassistant.service:
+          service: light.turn_on
+          data:
+            entity_id: !lambda 'return entity_id;'
+          data_template:
+            hs_color: '[{{ hue }}, {{ saturation }}]'
+          variables:
+            hue: !lambda 'return esphome::to_string(hue);'
+            saturation: !lambda 'return esphome::to_string(saturation);'
+
 # Image assets
 image:
   - platform: file

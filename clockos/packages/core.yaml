@@ -55,6 +55,12 @@ api:
   encryption:
     key: !secret clockos_api_key
   reboot_timeout: 0s # Disable API connection-loss reboot
+  actions:
+    # Wake the screen from Home Assistant (esphome.<device>_wake_display).
+    # Same as a button press: the screen stays on for the full timeout.
+    - action: wake_display
+      then:
+        - script.execute: clockos_script_update_last_activity
 
 
 # Enable Over-the-Air updates
@@ -98,11 +104,17 @@ select:
     name: "Log level"
 
 
-# Restart button
+# Restart and wake buttons
 button:
   - platform: restart
     id: clockos_button_restart
     name: "Restart"
+  - platform: template
+    id: clockos_button_wake_screen
+    name: "Wake screen"
+    icon: "mdi:monitor-shimmer"
+    on_press:
+      - script.execute: clockos_script_update_last_activity
 
 
 # Time sources

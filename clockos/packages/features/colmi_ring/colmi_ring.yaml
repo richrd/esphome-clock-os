@@ -17,7 +17,10 @@
 # clockos_colmi_ring_mac in your device config to its address (Tools > BLE
 # Finder lists it).
 #
-# Readings are also published to Home Assistant as sensors.
+# Readings are also published to Home Assistant as sensors. The "Ring Measure
+# Heart Rate" button takes a reading without the page: the clock connects in
+# the background, measures, publishes "Ring Heart Rate" and disconnects.
+# "Ring Status" says how it went (for example when the ring isn't worn).
 #
 # Protocol and state: colmi_ring.h. Page: colmi_ring.cpp.
 
@@ -57,7 +60,7 @@ esp32_ble_tracker:
     - then:
         - lambda: |-
             // Auto-detect: adopt the first ring whose name looks like "R10_1A2B"
-            if (!clockos_colmi_ring::state().page_open || id(clockos_colmi_ring_client).get_address() != 0) {
+            if (!clockos_colmi_ring::wanted() || id(clockos_colmi_ring_client).get_address() != 0) {
               return;
             }
             const std::string name = x.get_name();
@@ -79,6 +82,13 @@ ble_client:
       - esp32_ble_tracker.stop_scan:
       - script.execute: clockos_script_colmi_ring_on_connect
     on_disconnect:
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::state().measuring != 0;'
+          then:
+            - text_sensor.template.publish:
+                id: clockos_colmi_ring_status
+                state: "Disconnected while measuring"
       - lambda: |-
           ESP_LOGI("colmi_ring", "Disconnected");
           clockos_colmi_ring::reset_connection();
@@ -109,12 +119,8 @@ sensor:
         case cr::Update::BATTERY:
           id(clockos_colmi_ring_battery).publish_state(cr::state().battery);
           break;
-        case cr::Update::HEART_RATE:
-          id(clockos_colmi_ring_heart_rate).publish_state(cr::state().heart_rate);
-          break;
-        case cr::Update::SPO2:
-          id(clockos_colmi_ring_spo2).publish_state(cr::state().spo2);
-          break;
+        // Live readings only update the page; Home Assistant gets the
+        // result when the measurement ends (clockos_script_colmi_ring_stop)
         case cr::Update::ERROR:
           ESP_LOGW("colmi_ring", "Reading error %d (is the ring being worn?)", cr::state().error);
           break;
@@ -225,9 +231,12 @@ script:
           service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
           characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
           value: !lambda 'return clockos_colmi_ring::battery_packet();'
+      # Not when Home Assistant asked for a reading: that goes first
       - if:
           condition:
-            switch.is_on: clockos_switch_colmi_ring_auto_sync
+            and:
+              - switch.is_on: clockos_switch_colmi_ring_auto_sync
+              - lambda: 'return !clockos_colmi_ring::state().remote;'
           then:
             - delay: 300ms
             - script.execute: clockos_script_colmi_ring_sync
@@ -287,6 +296,9 @@ script:
       type: int
     then:
       - lambda: 'clockos_colmi_ring::begin_measure((uint8_t) type, millis());'
+      - text_sensor.template.publish:
+          id: clockos_colmi_ring_status
+          state: !lambda 'return type == clockos_colmi_ring::TYPE_SPO2 ? "Measuring SpO2" : "Measuring heart rate";'
       - ble_client.ble_write:
           id: clockos_colmi_ring_client
           service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
@@ -306,18 +318,113 @@ script:
                 service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
                 characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
                 value: !lambda 'return clockos_colmi_ring::stop_packet(clockos_colmi_ring::state().measuring);'
-            - lambda: 'clockos_colmi_ring::end_measure();'
+            # Publish the result (the median of the readings) and how it went
+            - lambda: |-
+                namespace cr = clockos_colmi_ring;
+                const cr::Result r = cr::end_measure();
+                const bool hr = r.type == cr::TYPE_HEART_RATE;
+                std::string status;
+                if (r.value > 0) {
+                  if (hr) {
+                    id(clockos_colmi_ring_heart_rate).publish_state(r.value);
+                  } else {
+                    id(clockos_colmi_ring_spo2).publish_state(r.value);
+                  }
+                  status = hr ? "Heart rate " + to_string(r.value) + " bpm" : "SpO2 " + to_string(r.value) + "%";
+                } else if (r.error != 0) {
+                  status = "No reading: wear the ring (error " + to_string(r.error) + ")";
+                } else {
+                  status = "No reading";
+                }
+                ESP_LOGI("colmi_ring", "Measurement done: %s", status.c_str());
+                id(clockos_colmi_ring_status).publish_state(status);
 
-  # Page left: stop any measurement, disconnect and stop scanning
+  # Page left: stop any measurement, disconnect and stop scanning. If Home
+  # Assistant's measurement is running, leave that to finish and disconnect.
   - id: clockos_script_colmi_ring_close
     mode: single
     then:
       - lambda: 'clockos_colmi_ring::state().page_open = false;'
-      - script.execute: clockos_script_colmi_ring_stop
-      - script.wait: clockos_script_colmi_ring_stop
-      - delay: 200ms
-      - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
-      - esp32_ble_tracker.stop_scan:
+      - if:
+          condition:
+            lambda: 'return !clockos_colmi_ring::state().remote;'
+          then:
+            - script.execute: clockos_script_colmi_ring_stop
+            - script.wait: clockos_script_colmi_ring_stop
+            - delay: 200ms
+            - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+            - esp32_ble_tracker.stop_scan:
+
+  # Home Assistant's "Ring Measure Heart Rate" button: connect (unless the page
+  # already has), measure, publish, and disconnect again (unless the page is open)
+  - id: clockos_script_colmi_ring_remote_measure
+    mode: single
+    parameters:
+      type: int
+    then:
+      - lambda: |-
+          clockos_colmi_ring::state().remote = true;
+          id(clockos_colmi_ring_client).set_enabled(true);
+      - if:
+          condition:
+            lambda: 'return id(clockos_colmi_ring_client).state() != esp32_ble_tracker::ClientState::ESTABLISHED;'
+          then:
+            - text_sensor.template.publish:
+                id: clockos_colmi_ring_status
+                state: "Connecting"
+            - esp32_ble_tracker.start_scan:
+                continuous: true
+            - wait_until:
+                condition:
+                  lambda: 'return id(clockos_colmi_ring_client).state() == esp32_ble_tracker::ClientState::ESTABLISHED;'
+                timeout: 30s
+            # Let the connect script set the time and read the battery first
+            - delay: 2s
+      - if:
+          condition:
+            lambda: 'return id(clockos_colmi_ring_client).state() == esp32_ble_tracker::ClientState::ESTABLISHED;'
+          then:
+            # A measurement from the page may already be running: wait for that one instead
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().measuring == 0;'
+                then:
+                  - script.execute:
+                      id: clockos_script_colmi_ring_measure
+                      type: !lambda 'return type;'
+            - wait_until:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().measuring == 0;'
+                timeout: 60s
+          else:
+            - text_sensor.template.publish:
+                id: clockos_colmi_ring_status
+                state: "Ring not found (is the phone app connected?)"
+      - lambda: 'clockos_colmi_ring::state().remote = false;'
+      - if:
+          condition:
+            lambda: 'return !clockos_colmi_ring::state().page_open;'
+          then:
+            - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+            - esp32_ble_tracker.stop_scan:
+
+
+text_sensor:
+  # How the last connect or measurement went
+  - platform: template
+    id: clockos_colmi_ring_status
+    name: "Ring Status"
+    icon: "mdi:ring"
+
+
+button:
+  - platform: template
+    name: "Ring Measure Heart Rate"
+    icon: "mdi:heart-pulse"
+    on_press:
+      - script.execute:
+          id: clockos_script_colmi_ring_remote_measure
+          type: 1
 
 
 display:
@@ -340,7 +447,10 @@ graphical_display_menu:
                 - lambda: |-
                     id(clockos_global_knob_press_handled) = true;
                     id(clockos_global_feature_colmi_ring_entered) = true;
-                    clockos_colmi_ring::reset_connection();
+                    // Home Assistant may already have the ring connected and measuring
+                    if (id(clockos_colmi_ring_client).state() != esp32_ble_tracker::ClientState::ESTABLISHED) {
+                      clockos_colmi_ring::reset_connection();
+                    }
                     clockos_colmi_ring::state().page_open = true;
                     id(clockos_colmi_ring_client).set_enabled(true);
                 - esp32_ble_tracker.start_scan:

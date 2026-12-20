@@ -13,6 +13,7 @@
 //   * The ring's clock runs on local time (as Gadgetbridge sets it), so its
 //     days start at local midnight.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -95,6 +96,7 @@ enum class Sync : uint8_t { IDLE, ACTIVITY, HR_LOG, DONE, FAILED };
 
 struct State {
   bool page_open = false;   // the page has the ring client enabled
+  bool remote = false;      // a measurement started from Home Assistant is running
   int battery = -1;         // percent, -1 = unknown
   bool charging = false;
 
@@ -103,7 +105,9 @@ struct State {
   uint32_t measure_started_ms = 0;
   int error = 0;            // error code from the last reading (0 = none)
 
-  int heart_rate = 0;       // last good live reading, 0 = none yet
+  uint8_t sample_values[SAMPLES_WANTED] = {};
+
+  int heart_rate = 0;       // live reading while measuring, then the result; 0 = none yet
   int spo2 = 0;
 
   // ---- Today's history ----
@@ -209,6 +213,7 @@ inline Update on_notify(const uint8_t *data, size_t len) {
         return Update::ERROR;
       }
       if (value == 0) return Update::NONE;  // still warming up
+      if (s.samples < SAMPLES_WANTED) s.sample_values[s.samples] = value;
       s.samples++;
       if (type == TYPE_HEART_RATE) {
         s.heart_rate = value;
@@ -247,7 +252,36 @@ inline bool measure_finished(uint32_t now) {
   return s.samples >= SAMPLES_WANTED || s.error != 0 || now - s.measure_started_ms > MEASURE_TIMEOUT_MS;
 }
 
-inline void end_measure() { state().measuring = 0; }
+// How a measurement ended
+struct Result {
+  uint8_t type = 0;
+  int value = 0;  // median of the readings, 0 = no reading
+  int error = 0;  // error code from the ring, 0 = none
+};
+
+// Stop the running measurement and work out its result. The median of the
+// readings, so one odd reading doesn't skew it. The result also becomes the
+// value shown on the page.
+inline Result end_measure() {
+  State &s = state();
+  Result r;
+  r.type = s.measuring;
+  r.error = s.error;
+  const int n = std::min(s.samples, SAMPLES_WANTED);
+  if (n > 0) {
+    uint8_t sorted[SAMPLES_WANTED];
+    std::copy(s.sample_values, s.sample_values + n, sorted);
+    std::sort(sorted, sorted + n);
+    r.value = n % 2 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2] + 1) / 2;
+    if (r.type == TYPE_HEART_RATE) s.heart_rate = r.value;
+    if (r.type == TYPE_SPO2) s.spo2 = r.value;
+  }
+  s.measuring = 0;
+  return r;
+}
+
+// Ring wanted connected: the page is open or Home Assistant asked for a reading
+inline bool wanted() { return state().page_open || state().remote; }
 
 // Start a history sync for the given local date and time of day
 inline void begin_sync(int year, int month, int day, int hour, int minute) {

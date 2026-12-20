@@ -59,3 +59,7 @@ packages:
   - !include clockos/packages/defaults.yaml
   # Opt-in features. BLE Finder needs Bluetooth (not on the ESP32-S2).
   - !include clockos/packages/features/ble_finder/ble_finder.yaml
+  # Colmi smart ring (R02/R06/R10): battery, live heart rate and SpO2. Connects
+  # to the first ring it finds; to pick one, add clockos_colmi_ring_mac: "XX:..."
+  # to the substitutions above (BLE Finder shows the ring's address).
+  - !include clockos/packages/features/colmi_ring/colmi_ring.yaml

@@ -1,0 +1,259 @@
+# Tools > Colmi Ring: connect to a Colmi smart ring (R02/R06/R10 family) and
+# show its battery, plus live heart rate and SpO2 measured on demand.
+#
+# The ring is only connected while the page is open: the menu entry enables the
+# BLE client and starts a scan, and the interval below disconnects once the page
+# is left. That saves the ring's battery and leaves it free for its phone app.
+# The ring takes one connection at a time, so close the QRing app (or turn off
+# Bluetooth on the phone) while using this page.
+#
+# Which ring: by default the page connects to the first ring it hears whose name
+# looks like a Colmi ring ("R10_1A2B" and so on). To pin it to one ring, set
+# clockos_colmi_ring_mac in your device config to its address (Tools > BLE
+# Finder lists it).
+#
+# Readings are also published to Home Assistant as sensors.
+#
+# Protocol and state: colmi_ring.h. Page: colmi_ring.cpp.
+
+substitutions:
+  # 00:00:00:00:00:00 = connect to the first Colmi ring found
+  clockos_colmi_ring_mac: "00:00:00:00:00:00"
+
+
+esphome:
+  includes:
+    - "clockos/packages/features/colmi_ring/colmi_ring.h"
+  on_boot:
+    # Run after the BLE client's setup, which enables it. It stays off until
+    # the page is opened, so other scans (BLE Finder) don't connect to the ring.
+    priority: -100
+    then:
+      - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+
+
+globals:
+  # Set by the menu entry so the page starts fresh
+  - id: clockos_global_feature_colmi_ring_entered
+    type: bool
+    initial_value: 'false'
+
+
+esp32_ble_tracker:
+  id: clockos_ble_tracker
+  scan_parameters:
+    # No background scanning: pages start and stop it
+    continuous: false
+    duration: 10s
+    active: true
+    interval: 100ms
+    window: 30ms
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            // Auto-detect: adopt the first ring whose name looks like "R10_1A2B"
+            if (!clockos_colmi_ring::state().page_open || id(clockos_colmi_ring_client).get_address() != 0) {
+              return;
+            }
+            const std::string name = x.get_name();
+            const bool colmi_name = name.size() >= 4 && name[0] == 'R' && isdigit((unsigned char) name[1])
+                                    && isdigit((unsigned char) name[2]) && name[3] == '_';
+            if (colmi_name || name.find("COLMI") != std::string::npos) {
+              char addr[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+              ESP_LOGI("colmi_ring", "Found ring %s (%s)", name.c_str(), x.address_str_to(addr));
+              id(clockos_colmi_ring_client).set_address(x.address_uint64());
+            }
+
+
+ble_client:
+  - id: clockos_colmi_ring_client
+    mac_address: ${clockos_colmi_ring_mac}
+    on_connect:
+      - lambda: 'ESP_LOGI("colmi_ring", "Connected");'
+      # Connected: no need to keep scanning
+      - esp32_ble_tracker.stop_scan:
+      - script.execute: clockos_script_colmi_ring_on_connect
+    on_disconnect:
+      - lambda: |-
+          ESP_LOGI("colmi_ring", "Disconnected");
+          clockos_colmi_ring::reset_connection();
+      # Still on the page: look for it again
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::state().page_open;'
+          then:
+            - esp32_ble_tracker.start_scan:
+                continuous: true
+
+
+sensor:
+  # Every reply from the ring arrives here; the lambda sorts them out and
+  # publishes to the sensors below. Its own value isn't used.
+  - platform: ble_client
+    type: characteristic
+    id: clockos_colmi_ring_rx
+    internal: true
+    ble_client_id: clockos_colmi_ring_client
+    service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+    characteristic_uuid: 6E400003-B5A3-F393-E0A9-E50E24DCCA9E
+    notify: true
+    update_interval: never
+    lambda: |-
+      namespace cr = clockos_colmi_ring;
+      switch (cr::on_notify(x.data(), x.size())) {
+        case cr::Update::BATTERY:
+          id(clockos_colmi_ring_battery).publish_state(cr::state().battery);
+          break;
+        case cr::Update::HEART_RATE:
+          id(clockos_colmi_ring_heart_rate).publish_state(cr::state().heart_rate);
+          break;
+        case cr::Update::SPO2:
+          id(clockos_colmi_ring_spo2).publish_state(cr::state().spo2);
+          break;
+        case cr::Update::ERROR:
+          ESP_LOGW("colmi_ring", "Reading error %d (is the ring being worn?)", cr::state().error);
+          break;
+        default:
+          break;
+      }
+      return NAN;
+
+  - platform: template
+    id: clockos_colmi_ring_battery
+    name: "Ring Battery"
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_heart_rate
+    name: "Ring Heart Rate"
+    unit_of_measurement: "bpm"
+    icon: "mdi:heart-pulse"
+    state_class: measurement
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_spo2
+    name: "Ring SpO2"
+    unit_of_measurement: "%"
+    icon: "mdi:water-percent"
+    state_class: measurement
+    accuracy_decimals: 0
+
+
+script:
+  # Just connected: set the ring's clock (if ours is synced) and ask for the battery.
+  # The short delays let notifications get registered before replies arrive.
+  - id: clockos_script_colmi_ring_on_connect
+    mode: restart
+    then:
+      - delay: 1s
+      - if:
+          condition:
+            lambda: 'return id(clockos_time_sntp).utcnow().is_valid() || id(clockos_time_ha).utcnow().is_valid();'
+          then:
+            - ble_client.ble_write:
+                id: clockos_colmi_ring_client
+                service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                value: !lambda |-
+                  auto t = id(clockos_time_sntp).utcnow();
+                  if (!t.is_valid()) t = id(clockos_time_ha).utcnow();
+                  return clockos_colmi_ring::set_time_packet(t.year, t.month, t.day_of_month,
+                                                             t.hour, t.minute, t.second);
+            - delay: 300ms
+      - ble_client.ble_write:
+          id: clockos_colmi_ring_client
+          service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+          characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+          value: !lambda 'return clockos_colmi_ring::battery_packet();'
+
+  # Start a live measurement (type: 1 = heart rate, 3 = SpO2)
+  - id: clockos_script_colmi_ring_measure
+    mode: restart
+    parameters:
+      type: int
+    then:
+      - lambda: 'clockos_colmi_ring::begin_measure((uint8_t) type, millis());'
+      - ble_client.ble_write:
+          id: clockos_colmi_ring_client
+          service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+          characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+          value: !lambda 'return clockos_colmi_ring::start_packet((uint8_t) type);'
+
+  # Stop the running measurement, if any
+  - id: clockos_script_colmi_ring_stop
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::state().measuring != 0;'
+          then:
+            - ble_client.ble_write:
+                id: clockos_colmi_ring_client
+                service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                value: !lambda 'return clockos_colmi_ring::stop_packet(clockos_colmi_ring::state().measuring);'
+            - lambda: 'clockos_colmi_ring::end_measure();'
+
+  # Page left: stop any measurement, disconnect and stop scanning
+  - id: clockos_script_colmi_ring_close
+    mode: single
+    then:
+      - lambda: 'clockos_colmi_ring::state().page_open = false;'
+      - script.execute: clockos_script_colmi_ring_stop
+      - script.wait: clockos_script_colmi_ring_stop
+      - delay: 200ms
+      - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+      - esp32_ble_tracker.stop_scan:
+
+
+display:
+  - id: !extend clockos_display
+    pages:
+      - id: clockos_page_app_colmi_ring
+        lambda: !include "colmi_ring.cpp"
+
+
+graphical_display_menu:
+  id: clockos_menu_main
+  items:
+    - id: !extend clockos_menu_submenu_tools
+      items:
+        - type: command
+          text: ' Colmi Ring '
+          on_value:
+            then:
+                - display_menu.hide: clockos_menu_main
+                - lambda: |-
+                    id(clockos_global_knob_press_handled) = true;
+                    id(clockos_global_feature_colmi_ring_entered) = true;
+                    clockos_colmi_ring::reset_connection();
+                    clockos_colmi_ring::state().page_open = true;
+                    id(clockos_colmi_ring_client).set_enabled(true);
+                - esp32_ble_tracker.start_scan:
+                    continuous: true
+                - display.page.show: clockos_page_app_colmi_ring
+
+
+interval:
+  - interval: 500ms
+    then:
+      # Finish a measurement once it has enough readings, an error, or timed out
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::measure_finished(millis());'
+          then:
+            - script.execute: clockos_script_colmi_ring_stop
+      # Disconnect once the page is no longer in front (hold-to-exit, Back, or
+      # the menu opened over it)
+      - if:
+          condition:
+            lambda: |-
+              return clockos_colmi_ring::state().page_open
+                     && (id(clockos_menu_main).is_active()
+                         || id(clockos_display).get_active_page() != id(clockos_page_app_colmi_ring));
+          then:
+            - script.execute: clockos_script_colmi_ring_close

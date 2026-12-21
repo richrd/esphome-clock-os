@@ -128,6 +128,9 @@ sensor:
         case cr::Update::ERROR:
           ESP_LOGW("colmi_ring", "Reading error %d (is the ring being worn?)", cr::state().error);
           break;
+        case cr::Update::STEP_FAILED:
+          ESP_LOGW("colmi_ring", "Ring refused a history request; skipping that part");
+          break;
         case cr::Update::ACTIVITY_DONE:
           ESP_LOGI("colmi_ring", "Today: %u steps, %u m, %u cal", (unsigned) cr::state().steps,
                    (unsigned) cr::state().distance_m, (unsigned) cr::state().calories);
@@ -160,27 +163,39 @@ sensor:
     lambda: |-
       namespace cr = clockos_colmi_ring;
       const cr::Update u = cr::on_big_data(x.data(), x.size());
+      // Home Assistant only gets today's temperature and the night that ended
+      // today; older data clears the sensors rather than passing for current.
       if (u == cr::Update::TEMPERATURE_DONE) {
         const cr::TempDay &t = cr::state().temp;
         if (!t.valid) {
           ESP_LOGI("colmi_ring", "No temperature recorded");
-          return NAN;
+        } else {
+          ESP_LOGI("colmi_ring", "Skin temperature (%d days ago): latest %.1f C, %.1f-%.1f C", t.days_ago,
+                   cr::temp_celsius(t.latest), cr::temp_celsius(t.min), cr::temp_celsius(t.max));
         }
-        ESP_LOGI("colmi_ring", "Skin temperature (%d days ago): latest %.1f C, %.1f-%.1f C", t.days_ago,
-                 cr::temp_celsius(t.latest), cr::temp_celsius(t.min), cr::temp_celsius(t.max));
-        id(clockos_colmi_ring_temperature).publish_state(cr::temp_celsius(t.latest));
+        id(clockos_colmi_ring_temperature).publish_state(t.valid && t.days_ago == 0 ? cr::temp_celsius(t.latest) : NAN);
         return NAN;
       }
       if (u != cr::Update::SLEEP_DONE) {
         return NAN;
       }
       const cr::Night &n = cr::state().night;
-      if (!n.valid) {
-        ESP_LOGI("colmi_ring", "No sleep recorded");
+      if (!n.valid || n.days_ago != 0) {
+        if (n.valid) {
+          ESP_LOGI("colmi_ring", "No sleep last night (latest is from %d days ago)", n.days_ago);
+        } else {
+          ESP_LOGI("colmi_ring", "No sleep recorded");
+        }
+        id(clockos_colmi_ring_sleep_duration).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_deep).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_light).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_rem).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_awake).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_times).publish_state("");
         return NAN;
       }
-      ESP_LOGI("colmi_ring", "Sleep (%d days ago): %d min asleep, deep %d, light %d, REM %d, awake %d",
-               n.days_ago, n.asleep(), n.deep, n.light, n.rem, n.awake);
+      ESP_LOGI("colmi_ring", "Sleep: %d min asleep, deep %d, light %d, REM %d, awake %d",
+               n.asleep(), n.deep, n.light, n.rem, n.awake);
       id(clockos_colmi_ring_sleep_duration).publish_state(n.asleep());
       id(clockos_colmi_ring_sleep_deep).publish_state(n.deep);
       id(clockos_colmi_ring_sleep_light).publish_state(n.light);
@@ -345,8 +360,9 @@ script:
             - script.execute: clockos_script_colmi_ring_sync
 
   # Read today's history: activity totals first, then the heart-rate log, then
-  # sleep and skin temperature. Replies are parsed in colmi_ring.h as they arrive; each step gives up if
-  # the ring stops answering.
+  # sleep and skin temperature. Replies are parsed in colmi_ring.h as they
+  # arrive. A step the ring refuses or doesn't answer in time is skipped and
+  # the next one still runs.
   - id: clockos_script_colmi_ring_sync
     mode: single
     then:
@@ -367,6 +383,7 @@ script:
                 condition:
                   lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::ACTIVITY;'
                 timeout: 5s
+            - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::ACTIVITY);'
             - if:
                 condition:
                   lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::HR_LOG;'
@@ -382,6 +399,7 @@ script:
                       condition:
                         lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::HR_LOG;'
                       timeout: 8s
+                  - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::HR_LOG);'
             # Sleep comes over the ring's second service, as one long reply
             - if:
                 condition:
@@ -396,8 +414,9 @@ script:
                       condition:
                         lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::SLEEP;'
                       timeout: 8s
+                  - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::SLEEP);'
             # Then skin temperature, the same way. Rings without the sensor may
-            # not answer: that skips it and keeps the rest.
+            # not answer: that marks it unsupported, not failed.
             - if:
                 condition:
                   lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::TEMPERATURE;'
@@ -411,14 +430,19 @@ script:
                       condition:
                         lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::TEMPERATURE;'
                       timeout: 5s
+                  - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::TEMPERATURE);'
+            # Only a sync where every part answered counts as recent; otherwise
+            # it's tried again the next time the history tab is opened
             - lambda: |-
-                clockos_colmi_ring::state().last_sync_ms = millis();
-                if (clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::TEMPERATURE) {
-                  ESP_LOGI("colmi_ring", "No temperature reply (ring without the sensor?)");
-                  clockos_colmi_ring::skip_temperature();
-                } else if (clockos_colmi_ring::syncing()) {
-                  ESP_LOGW("colmi_ring", "History sync timed out");
-                  clockos_colmi_ring::fail_sync();
+                namespace cr = clockos_colmi_ring;
+                if (cr::syncing()) cr::fail_sync();  // shouldn't happen: every step has finished
+                const cr::State &s = cr::state();
+                if (s.sync == cr::Sync::DONE) {
+                  if (!s.sleep_unsupported && !s.temp_unsupported) cr::state().last_sync_ms = millis();
+                  ESP_LOGI("colmi_ring", "History sync done%s%s", s.sleep_unsupported ? " (no sleep data)" : "",
+                           s.temp_unsupported ? " (no temperature)" : "");
+                } else {
+                  ESP_LOGW("colmi_ring", "History sync: %d step(s) failed", s.sync_errors);
                 }
           else:
             - lambda: |-
@@ -488,8 +512,14 @@ script:
             - script.execute: clockos_script_colmi_ring_stop
             - script.wait: clockos_script_colmi_ring_stop
             - delay: 200ms
-            - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
-            - esp32_ble_tracker.stop_scan:
+            # The page may have been reopened, or Home Assistant asked for a
+            # reading, in the meantime: then keep the ring
+            - if:
+                condition:
+                  lambda: 'return !clockos_colmi_ring::wanted();'
+                then:
+                  - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+                  - esp32_ble_tracker.stop_scan:
 
   # Home Assistant's "Ring Measure Heart Rate" button: connect (unless the page
   # already has), measure, publish, and disconnect again (unless the page is open)
@@ -539,7 +569,7 @@ script:
       - lambda: 'clockos_colmi_ring::state().remote = false;'
       - if:
           condition:
-            lambda: 'return !clockos_colmi_ring::state().page_open;'
+            lambda: 'return !clockos_colmi_ring::wanted();'
           then:
             - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
             - esp32_ble_tracker.stop_scan:
@@ -614,7 +644,7 @@ interval:
       # Finish a measurement once it has enough readings, an error, or timed out
       - if:
           condition:
-            lambda: 'return clockos_colmi_ring::measure_finished(millis());'
+            lambda: 'return clockos_colmi_ring::measure_finished(millis()) && !id(clockos_script_colmi_ring_stop).is_running();'
           then:
             - script.execute: clockos_script_colmi_ring_stop
       # Disconnect once the page is no longer in front (hold-to-exit, Back, or

@@ -151,7 +151,8 @@ struct Night {
 };
 
 // History sync: today's activity, then today's heart-rate log, then sleep,
-// then skin temperature
+// then skin temperature. A step that fails or times out is skipped and the
+// next one still runs; the sync ends FAILED if any step failed.
 enum class Sync : uint8_t { IDLE, ACTIVITY, HR_LOG, SLEEP, TEMPERATURE, DONE, FAILED };
 
 struct State {
@@ -173,6 +174,7 @@ struct State {
   // ---- Today's history ----
   Sync sync = Sync::IDLE;
   bool synced = false;              // today's history has been read at least once
+  int sync_errors = 0;              // steps of the running sync that failed
   int sync_year = 0, sync_month = 0, sync_day = 0;
   int sync_minute_of_day = 0;       // log slots after this are stale and ignored
 
@@ -186,6 +188,7 @@ struct State {
 
   // ---- Sleep ----
   bool sleep_synced = false;        // the ring answered the sleep request at least once
+  bool sleep_unsupported = false;   // the ring has never answered it (no sleep service)
   Night night;                      // the most recent night
   std::vector<uint8_t> big_data;    // second-service reply being put back together
   size_t big_data_size = 0;         // its full size, header included
@@ -194,7 +197,7 @@ struct State {
   bool temp_synced = false;         // the ring answered the temperature request at least once
   bool temp_unsupported = false;    // the ring didn't answer it (no sensor)
   TempDay temp;                     // the most recent day with readings
-  uint32_t last_sync_ms = 0;        // when the last sync finished (0 = never)
+  uint32_t last_sync_ms = 0;        // when the last fully successful sync finished (0 = never)
 };
 
 inline State &state() {
@@ -204,13 +207,17 @@ inline State &state() {
 
 // What a notification changed, so the YAML can publish to sensors
 enum class Update { NONE, BATTERY, HEART_RATE, SPO2, ERROR, ACTIVITY_DONE, HR_LOG_DONE, SLEEP_DONE,
-                    TEMPERATURE_DONE };
+                    TEMPERATURE_DONE, STEP_FAILED };
+
+inline void step_failed();
+
 
 inline Update on_activity(const uint8_t *data) {
   State &s = state();
   if (s.sync != Sync::ACTIVITY) return Update::NONE;
   if (data[1] == 0xFF) {  // nothing recorded today
     s.sync = Sync::HR_LOG;
+    s.synced = true;
     return Update::ACTIVITY_DONE;
   }
   if (data[1] == 0xF0) {  // header
@@ -229,6 +236,7 @@ inline Update on_activity(const uint8_t *data) {
   }
   if (data[5] + 1 >= data[6]) {
     s.sync = Sync::HR_LOG;
+    s.synced = true;
     return Update::ACTIVITY_DONE;
   }
   return Update::NONE;
@@ -358,13 +366,14 @@ inline Update on_big_data(const uint8_t *data, size_t len) {
   if (type == BIG_DATA_SLEEP && s.sync == Sync::SLEEP) {
     parse_sleep(s.big_data.data(), s.big_data_size);
     s.sleep_synced = true;
+    s.sleep_unsupported = false;
     s.sync = Sync::TEMPERATURE;
     u = Update::SLEEP_DONE;
   } else if (type == BIG_DATA_TEMPERATURE && s.sync == Sync::TEMPERATURE) {
     parse_temperature(s.big_data.data(), s.big_data_size);
     s.temp_synced = true;
     s.temp_unsupported = false;
-    s.sync = Sync::DONE;
+    s.sync = s.sync_errors > 0 ? Sync::FAILED : Sync::DONE;
     u = Update::TEMPERATURE_DONE;
   }
   s.big_data.clear();
@@ -375,6 +384,20 @@ inline Update on_big_data(const uint8_t *data, size_t len) {
 inline Update on_notify(const uint8_t *data, size_t len) {
   if (len < 16) return Update::NONE;
   State &s = state();
+  // Bit 7 set: the ring refused the request. Fail that step now rather than
+  // waiting for its timeout.
+  if (data[0] & 0x80) {
+    const uint8_t cmd = data[0] & 0x7F;
+    if ((cmd == CMD_ACTIVITY && s.sync == Sync::ACTIVITY) || (cmd == CMD_HR_LOG && s.sync == Sync::HR_LOG)) {
+      step_failed();
+      return Update::STEP_FAILED;
+    }
+    if (cmd == CMD_REAL_TIME && s.measuring != 0) {
+      s.error = 0xFF;
+      return Update::ERROR;
+    }
+    return Update::NONE;
+  }
   switch (data[0]) {
     case CMD_BATTERY:
       s.battery = data[1];
@@ -475,7 +498,15 @@ inline void begin_sync(int year, int month, int day, int hour, int minute) {
   s.distance_m = 0;
   memset(s.hr_log, 0, sizeof(s.hr_log));
   s.hr_log_packets = 0;
+  s.sync_errors = 0;
   s.big_data.clear();
+}
+
+// The last sync's data is for this date (the Today view and the stale check
+// use it, so yesterday's steps aren't shown as today's after midnight)
+inline bool synced_for(int year, int month, int day) {
+  const State &s = state();
+  return s.sync_year == year && s.sync_month == month && s.sync_day == day;
 }
 
 inline bool syncing() {
@@ -483,13 +514,49 @@ inline bool syncing() {
   return v == Sync::ACTIVITY || v == Sync::HR_LOG || v == Sync::SLEEP || v == Sync::TEMPERATURE;
 }
 
-// The ring never answered the temperature request: it probably has no sensor.
-// The rest of the sync still counts.
-inline void skip_temperature() {
+// The running step failed (an error reply or no reply): move on to the next
+// step. A ring that has never answered the sleep or temperature request most
+// likely doesn't have that data at all, so that is reported as unsupported
+// rather than as a failure.
+inline void step_failed() {
   State &s = state();
-  s.temp_unsupported = true;
-  s.sync = Sync::DONE;
   s.big_data.clear();
+  switch (s.sync) {
+    case Sync::ACTIVITY:
+      s.sync_errors++;
+      s.sync = Sync::HR_LOG;
+      return;
+    case Sync::HR_LOG:
+      s.sync_errors++;
+      s.sync = Sync::SLEEP;
+      return;
+    case Sync::SLEEP:
+      if (!s.sleep_synced) {
+        // No sleep service: temperature comes over the same one, so skip it too
+        s.sleep_unsupported = true;
+        if (!s.temp_synced) s.temp_unsupported = true;
+        s.sync = s.sync_errors > 0 ? Sync::FAILED : Sync::DONE;
+        return;
+      }
+      s.sync_errors++;
+      s.sync = Sync::TEMPERATURE;
+      return;
+    case Sync::TEMPERATURE:
+      if (!s.temp_synced) {
+        s.temp_unsupported = true;  // no sensor; earlier readings, if any, are kept
+      } else {
+        s.sync_errors++;
+      }
+      s.sync = s.sync_errors > 0 ? Sync::FAILED : Sync::DONE;
+      return;
+    default:
+      return;
+  }
+}
+
+// The step's wait ran out: fail it if it's still the one running
+inline void timed_out(Sync step) {
+  if (state().sync == step) step_failed();
 }
 
 // A step of the sync timed out: give up on the rest

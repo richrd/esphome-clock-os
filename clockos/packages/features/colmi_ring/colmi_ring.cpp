@@ -59,17 +59,24 @@
     sel = std::max(0, std::min(TAB_COUNT - 1, sel + dir));
     if (sel != TAB_HISTORY) auto_sync_done = false;
 
-    // Has the current view's data been read yet?
-    const bool view_synced = view == VIEW_TODAY ? s.synced
-                           : view == VIEW_SLEEP ? s.sleep_synced
-                           : s.temp_synced || s.temp_unsupported;
+    // Is the last sync from today? After midnight its data is yesterday's, so
+    // it doesn't count (and the next visit to the tab syncs again).
+    auto clock = id(clockos_time_sntp).now();
+    if (!clock.is_valid()) clock = id(clockos_time_ha).now();
+    const bool synced_today = !clock.is_valid() || cr::synced_for(clock.year, clock.month, clock.day_of_month);
+
+    // Has the current view's data been read yet (or did the ring say it has none)?
+    const bool view_synced = synced_today &&
+                             (view == VIEW_TODAY ? s.synced
+                              : view == VIEW_SLEEP ? s.sleep_synced || s.sleep_unsupported
+                              : s.temp_synced || s.temp_unsupported);
 
     // Opening the history tab: sync once if the data is missing or stale. Waits
     // a moment after connecting, so the ring's clock is set first (and auto sync
     // on connect, if on, goes first).
     if (sel == TAB_HISTORY && !auto_sync_done && connected && now - connected_since > 2500) {
         auto_sync_done = true;
-        const bool stale = s.last_sync_ms == 0 || now - s.last_sync_ms > RESYNC_MS;
+        const bool stale = s.last_sync_ms == 0 || now - s.last_sync_ms > RESYNC_MS || !synced_today;
         if (stale && s.measuring == 0 && !cr::syncing()) {
             id(clockos_script_colmi_ring_sync).execute();
         }
@@ -142,7 +149,7 @@
             it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                      s.sync == cr::Sync::FAILED ? "Sync failed" : "Not synced");
             it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to sync");
-        } else if (s.temp_unsupported) {
+        } else if (s.temp_unsupported && !t.valid) {
             it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER, "No temperature");
             it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Ring didn't answer");
         } else if (!t.valid) {
@@ -193,10 +200,13 @@
         const cr::Night &n = s.night;
         if (s.measuring != 0) {
             it.print(screen_w / 2, body_y + 10, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to stop measuring");
-        } else if (!s.sleep_synced) {
+        } else if (!view_synced) {
             it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                      s.sync == cr::Sync::FAILED ? "Sync failed" : "Not synced");
             it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to sync");
+        } else if (!s.sleep_synced) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER, "No sleep data");
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Ring didn't answer");
         } else if (!n.valid) {
             it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER, "No sleep");
             it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Wear the ring overnight");
@@ -252,7 +262,7 @@
         // Today's history: totals, then the heart-rate log as a chart
         if (s.measuring != 0) {
             it.print(screen_w / 2, body_y + 10, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to stop measuring");
-        } else if (!s.synced) {
+        } else if (!view_synced) {
             it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                      s.sync == cr::Sync::FAILED ? "Sync failed" : "Not synced");
             it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to sync");

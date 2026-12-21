@@ -16,6 +16,7 @@
 //     a raw request (no padding or checksum) is written to DE5BF72A-..., and the
 //     reply comes back on DE5BF729-..., split over several notifications:
 //     [0xBC, type, length uint16 LE, 2 more bytes, then `length` bytes of data].
+//     Sleep and skin temperature both come this way.
 
 #include <algorithm>
 #include <cstddef>
@@ -97,9 +98,29 @@ inline std::vector<uint8_t> hr_log_packet(int year, int month, int day) {
 
 static constexpr uint8_t BIG_DATA = 0xBC;
 static constexpr uint8_t BIG_DATA_SLEEP = 0x27;
+static constexpr uint8_t BIG_DATA_TEMPERATURE = 0x25;
 
 // Request every night of sleep the ring has stored
 inline std::vector<uint8_t> sleep_request() { return {BIG_DATA, BIG_DATA_SLEEP, 0x01, 0x00, 0xFF, 0x00, 0xFF}; }
+
+// Request the stored skin temperature (the request bytes are as Gadgetbridge sends them)
+inline std::vector<uint8_t> temperature_request() {
+  return {BIG_DATA, BIG_DATA_TEMPERATURE, 0x01, 0x00, 0x3E, 0x81, 0x02};
+}
+
+// Skin temperature: one reading per half hour, 48 per day. A raw reading v
+// means 20 + v / 10 degrees C; 0 = no reading.
+static constexpr int TEMP_MINUTES = 30;
+static constexpr int TEMP_SLOTS = 24 * 60 / TEMP_MINUTES;
+inline float temp_celsius(uint8_t raw) { return 20.0f + raw / 10.0f; }
+
+struct TempDay {
+  bool valid = false;   // at least one reading
+  int days_ago = 0;
+  uint8_t raw[TEMP_SLOTS] = {};
+  int min = 0, max = 0, latest = 0;  // raw readings, 0 = none
+  int latest_slot = -1;
+};
 
 // Sleep stages as the ring reports them
 static constexpr uint8_t STAGE_LIGHT = 2;
@@ -129,8 +150,9 @@ struct Night {
   int asleep() const { return light + deep + rem; }
 };
 
-// History sync: today's activity, then today's heart-rate log, then sleep
-enum class Sync : uint8_t { IDLE, ACTIVITY, HR_LOG, SLEEP, DONE, FAILED };
+// History sync: today's activity, then today's heart-rate log, then sleep,
+// then skin temperature
+enum class Sync : uint8_t { IDLE, ACTIVITY, HR_LOG, SLEEP, TEMPERATURE, DONE, FAILED };
 
 struct State {
   bool page_open = false;   // the page has the ring client enabled
@@ -167,6 +189,12 @@ struct State {
   Night night;                      // the most recent night
   std::vector<uint8_t> big_data;    // second-service reply being put back together
   size_t big_data_size = 0;         // its full size, header included
+
+  // ---- Skin temperature ----
+  bool temp_synced = false;         // the ring answered the temperature request at least once
+  bool temp_unsupported = false;    // the ring didn't answer it (no sensor)
+  TempDay temp;                     // the most recent day with readings
+  uint32_t last_sync_ms = 0;        // when the last sync finished (0 = never)
 };
 
 inline State &state() {
@@ -175,7 +203,8 @@ inline State &state() {
 }
 
 // What a notification changed, so the YAML can publish to sensors
-enum class Update { NONE, BATTERY, HEART_RATE, SPO2, ERROR, ACTIVITY_DONE, HR_LOG_DONE, SLEEP_DONE };
+enum class Update { NONE, BATTERY, HEART_RATE, SPO2, ERROR, ACTIVITY_DONE, HR_LOG_DONE, SLEEP_DONE,
+                    TEMPERATURE_DONE };
 
 inline Update on_activity(const uint8_t *data) {
   State &s = state();
@@ -280,11 +309,38 @@ inline void parse_sleep(const uint8_t *data, size_t len) {
   }
 }
 
+// Temperature reply: for each day, oldest first: [days ago, 1 unknown byte
+// (always 0x1E so far), then 48 half-hourly readings from midnight].
+// Keeps the most recent day that has readings. Today's slots after now are
+// ignored, in case the ring leaves old readings there (as it does in the HR log).
+inline void parse_temperature(const uint8_t *data, size_t len) {
+  State &s = state();
+  s.temp = TempDay();
+  const size_t day_len = 2 + TEMP_SLOTS;
+  for (size_t i = 6; i + day_len <= len; i += day_len) {
+    TempDay day;
+    day.days_ago = data[i];
+    if (s.temp.valid && day.days_ago >= s.temp.days_ago) continue;  // older than the one we have
+    for (int slot = 0; slot < TEMP_SLOTS; slot++) {
+      if (day.days_ago == 0 && slot * TEMP_MINUTES > s.sync_minute_of_day) break;
+      const uint8_t v = data[i + 2 + slot];
+      if (v == 0) continue;
+      day.raw[slot] = v;
+      day.valid = true;
+      if (day.min == 0 || v < day.min) day.min = v;
+      if (v > day.max) day.max = v;
+      day.latest = v;
+      day.latest_slot = slot;
+    }
+    if (day.valid) s.temp = day;
+  }
+}
+
 // A notification from the second service. Pieces are joined until the whole
-// reply has arrived; only sleep is requested, and only while syncing.
+// reply has arrived; only sleep and temperature are requested, and only while syncing.
 inline Update on_big_data(const uint8_t *data, size_t len) {
   State &s = state();
-  if (s.sync != Sync::SLEEP) {
+  if (s.sync != Sync::SLEEP && s.sync != Sync::TEMPERATURE) {
     s.big_data.clear();
     return Update::NONE;
   }
@@ -298,13 +354,22 @@ inline Update on_big_data(const uint8_t *data, size_t len) {
   if (s.big_data.size() < s.big_data_size) return Update::NONE;
 
   const uint8_t type = s.big_data[1];
-  if (type == BIG_DATA_SLEEP) parse_sleep(s.big_data.data(), s.big_data_size);
+  Update u = Update::NONE;
+  if (type == BIG_DATA_SLEEP && s.sync == Sync::SLEEP) {
+    parse_sleep(s.big_data.data(), s.big_data_size);
+    s.sleep_synced = true;
+    s.sync = Sync::TEMPERATURE;
+    u = Update::SLEEP_DONE;
+  } else if (type == BIG_DATA_TEMPERATURE && s.sync == Sync::TEMPERATURE) {
+    parse_temperature(s.big_data.data(), s.big_data_size);
+    s.temp_synced = true;
+    s.temp_unsupported = false;
+    s.sync = Sync::DONE;
+    u = Update::TEMPERATURE_DONE;
+  }
   s.big_data.clear();
   s.big_data.shrink_to_fit();
-  if (type != BIG_DATA_SLEEP) return Update::NONE;
-  s.sleep_synced = true;
-  s.sync = Sync::DONE;
-  return Update::SLEEP_DONE;
+  return u;
 }
 
 inline Update on_notify(const uint8_t *data, size_t len) {
@@ -415,7 +480,16 @@ inline void begin_sync(int year, int month, int day, int hour, int minute) {
 
 inline bool syncing() {
   const Sync v = state().sync;
-  return v == Sync::ACTIVITY || v == Sync::HR_LOG || v == Sync::SLEEP;
+  return v == Sync::ACTIVITY || v == Sync::HR_LOG || v == Sync::SLEEP || v == Sync::TEMPERATURE;
+}
+
+// The ring never answered the temperature request: it probably has no sensor.
+// The rest of the sync still counts.
+inline void skip_temperature() {
+  State &s = state();
+  s.temp_unsupported = true;
+  s.sync = Sync::DONE;
+  s.big_data.clear();
 }
 
 // A step of the sync timed out: give up on the rest

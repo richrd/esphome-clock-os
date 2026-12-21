@@ -1,11 +1,15 @@
 |-
-    // ===== Tools > Colmi Ring: battery, live heart rate, SpO2, today's history and sleep =====
+    // ===== Tools > Colmi Ring: battery, live heart rate, SpO2, today's history, sleep and temperature =====
     //
-    // Bottom row picks HR / SpO2 / Today / Sleep / Back:
+    // Bottom row picks HR / SpO2 / history / Back. The history tab shows one of
+    // Today, Sleep or Temp, and its label says which:
     //   * Rotate       -> move the selection
     //   * Single press -> HR, SpO2: start a measurement (press again to stop)
-    //                     Today, Sleep: read today's history and sleep from the ring
+    //                     history: next view (Today -> Sleep -> Temp), or sync
+    //                     if this view has no data yet
     //                     Back: back to the menu
+    //   * Opening the history tab syncs from the ring if the last sync is over
+    //     15 minutes old
     //   * Hold 1 s     -> exit to the clock (handled globally in hardware.yaml)
     //
     // Connecting and disconnecting are handled in colmi_ring.yaml; protocol and
@@ -24,12 +28,20 @@
     const cr::State &s = cr::state();
 
     // Bottom row tabs
-    enum { TAB_HEART, TAB_SPO2, TAB_TODAY, TAB_SLEEP, TAB_BACK, TAB_COUNT };
+    enum { TAB_HEART, TAB_SPO2, TAB_HISTORY, TAB_BACK, TAB_COUNT };
+    // What the history tab shows
+    enum { VIEW_TODAY, VIEW_SLEEP, VIEW_TEMP, VIEW_COUNT };
     static int sel = TAB_HEART;
+    static int view = VIEW_TODAY;
+    static bool auto_sync_done = false;  // already tried since the tab was opened
+    static uint32_t connected_since = 0;
+    static bool was_connected = false;
+    static const uint32_t RESYNC_MS = 15 * 60 * 1000;
 
     if (id(clockos_global_feature_colmi_ring_entered)) {
         id(clockos_global_feature_colmi_ring_entered) = false;
         sel = TAB_HEART;
+        view = VIEW_TODAY;
     }
 
     // Consume this frame's input
@@ -41,20 +53,44 @@
     const ClientState link = id(clockos_colmi_ring_client).state();
     const bool connected = link == ClientState::ESTABLISHED;
 
+    if (connected && !was_connected) connected_since = now;
+    was_connected = connected;
+
     sel = std::max(0, std::min(TAB_COUNT - 1, sel + dir));
+    if (sel != TAB_HISTORY) auto_sync_done = false;
+
+    // Has the current view's data been read yet?
+    const bool view_synced = view == VIEW_TODAY ? s.synced
+                           : view == VIEW_SLEEP ? s.sleep_synced
+                           : s.temp_synced || s.temp_unsupported;
+
+    // Opening the history tab: sync once if the data is missing or stale. Waits
+    // a moment after connecting, so the ring's clock is set first (and auto sync
+    // on connect, if on, goes first).
+    if (sel == TAB_HISTORY && !auto_sync_done && connected && now - connected_since > 2500) {
+        auto_sync_done = true;
+        const bool stale = s.last_sync_ms == 0 || now - s.last_sync_ms > RESYNC_MS;
+        if (stale && s.measuring == 0 && !cr::syncing()) {
+            id(clockos_script_colmi_ring_sync).execute();
+        }
+    }
 
     if (pressed) {
         if (sel == TAB_BACK) {
             id(clockos_script_back_to_menu).execute();
             return;
         }
-        if (connected) {
+        if (sel == TAB_HISTORY && s.measuring == 0) {
+            if (cr::syncing()) {
+                // wait for it
+            } else if (!view_synced && connected) {
+                id(clockos_script_colmi_ring_sync).execute();
+            } else {
+                view = (view + 1) % VIEW_COUNT;
+            }
+        } else if (connected) {
             if (s.measuring != 0) {
                 id(clockos_script_colmi_ring_stop).execute();
-            } else if (sel == TAB_TODAY || sel == TAB_SLEEP) {
-                if (!cr::syncing()) {
-                    id(clockos_script_colmi_ring_sync).execute();
-                }
             } else {
                 id(clockos_script_colmi_ring_measure).execute(sel == TAB_HEART ? cr::TYPE_HEART_RATE : cr::TYPE_SPO2);
             }
@@ -79,7 +115,8 @@
     const int bottom_y = screen_h - 11;
     const int dots = (now / 400) % 4;
 
-    if (!connected) {
+    const bool history_data_shown = sel == TAB_HISTORY && view_synced && !cr::syncing();
+    if (!connected && !history_data_shown) {
         // Still finding or connecting to the ring
         const char *status = id(clockos_colmi_ring_client).get_address() == 0 ? "Looking for ring"
                            : link == ClientState::IDLE ? "Searching"
@@ -87,13 +124,71 @@
         it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                  std::string(status).append(dots, '.').c_str());
         it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Close the phone app");
-    } else if ((sel == TAB_TODAY || sel == TAB_SLEEP) && cr::syncing()) {
+    } else if (sel == TAB_HISTORY && cr::syncing()) {
         // Sync running: which part
-        const char *part = s.sync == cr::Sync::ACTIVITY ? "Steps" : s.sync == cr::Sync::HR_LOG ? "Heart rate" : "Sleep";
+        const char *part = s.sync == cr::Sync::ACTIVITY ? "Steps"
+                         : s.sync == cr::Sync::HR_LOG ? "Heart rate"
+                         : s.sync == cr::Sync::SLEEP ? "Sleep"
+                         : "Temperature";
         it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
                  std::string(part).append(dots, '.').c_str());
         it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Syncing");
-    } else if (sel == TAB_SLEEP) {
+    } else if (sel == TAB_HISTORY && view == VIEW_TEMP) {
+        // Skin temperature: latest reading and the day's range, then a chart
+        const cr::TempDay &t = s.temp;
+        if (s.measuring != 0) {
+            it.print(screen_w / 2, body_y + 10, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to stop measuring");
+        } else if (!view_synced) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER,
+                     s.sync == cr::Sync::FAILED ? "Sync failed" : "Not synced");
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to sync");
+        } else if (s.temp_unsupported) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER, "No temperature");
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Ring didn't answer");
+        } else if (!t.valid) {
+            it.print(screen_w / 2, body_y + 2, id(clockos_font_sm), TextAlign::TOP_CENTER, "No readings");
+            it.print(screen_w / 2, body_y + 20, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Turn on temp in QRing");
+        } else {
+            // Top line: latest reading and when; second line: the day's range
+            const int at = t.latest_slot * cr::TEMP_MINUTES;
+            it.printf(0, body_y - 1, id(clockos_font_xxs), TextAlign::TOP_LEFT,
+                      t.days_ago > 0 ? "%.1fC at %02d:%02d" : "Skin %.1fC at %02d:%02d",
+                      cr::temp_celsius(t.latest), at / 60, at % 60);
+            if (t.days_ago > 0) {
+                it.printf(screen_w, body_y - 1, id(clockos_font_xxs), TextAlign::TOP_RIGHT, "%dd ago", t.days_ago);
+            }
+            it.printf(screen_w / 2, body_y + 8, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Range %.1f-%.1fC",
+                      cr::temp_celsius(t.min), cr::temp_celsius(t.max));
+
+            // Chart: the day's readings joined up, scaled between its lowest and highest
+            const int chart_top = body_y + 19;
+            const int chart_bottom = screen_h - 14;
+            const int chart_h = chart_bottom - chart_top;
+            const int lo = t.min - 2;
+            const int span = std::max(1, t.max + 2 - lo);
+            int prev_x = -1, prev_y = -1, prev_slot = -10;
+            for (int slot = 0; slot < cr::TEMP_SLOTS; slot++) {
+                if (t.raw[slot] == 0) continue;
+                const int x = (2 * slot + 1) * screen_w / (2 * cr::TEMP_SLOTS);
+                const int y = chart_bottom - (t.raw[slot] - lo) * chart_h / span;
+                if (slot == prev_slot + 1) {
+                    it.line(prev_x, prev_y, x, y);
+                } else {
+                    it.draw_pixel_at(x, y);
+                }
+                prev_x = x;
+                prev_y = y;
+                prev_slot = slot;
+            }
+            // Dotted baseline, with ticks every 6 hours
+            for (int x = 0; x < screen_w; x += 2) {
+                it.draw_pixel_at(x, chart_bottom);
+            }
+            for (int hour = 6; hour < 24; hour += 6) {
+                it.vertical_line(hour * screen_w / 24, chart_bottom - 1, 3);
+            }
+        }
+    } else if (sel == TAB_HISTORY && view == VIEW_SLEEP) {
         // The most recent night: times and stage totals, then a hypnogram
         const cr::Night &n = s.night;
         if (s.measuring != 0) {
@@ -153,7 +248,7 @@
                 }
             }
         }
-    } else if (sel == TAB_TODAY) {
+    } else if (sel == TAB_HISTORY) {
         // Today's history: totals, then the heart-rate log as a chart
         if (s.measuring != 0) {
             it.print(screen_w / 2, body_y + 10, id(clockos_font_xxs), TextAlign::TOP_CENTER, "Press to stop measuring");
@@ -242,16 +337,31 @@
         it.print(screen_w / 2, body_y + 22, id(clockos_font_xxs), TextAlign::TOP_CENTER, hint.c_str());
     }
 
-    // Bottom row: HR / SpO2 / Today / Sleep / Back
-    static const char *labels[] = {"HR", "SpO2", "Today", "Sleep", "Back"};
-    const int cell_w = screen_w / TAB_COUNT;
+    // Bottom row: HR / SpO2 / Today|Sleep|Temp / Back. The history cell is
+    // wider and has three dots on its right, the current view's dot filled in.
+    static const char *view_labels[] = {"Today", "Sleep", "Temp"};
+    const char *labels[] = {"HR", "SpO2", view_labels[view], "Back"};
+    const int cell_x[] = {0, 26, 58, 100, screen_w};
     it.horizontal_line(0, bottom_y - 1, screen_w);
     for (int i = 0; i < TAB_COUNT; i++) {
-        const int x = i * cell_w;
+        const int x = cell_x[i];
+        const int w = cell_x[i + 1] - x;
         const bool selected = i == sel;
+        const Color fg = selected ? COLOR_OFF : COLOR_ON;
         if (selected) {
-            it.filled_rectangle(x, bottom_y, i == TAB_COUNT - 1 ? screen_w - x : cell_w, screen_h - bottom_y);
+            it.filled_rectangle(x, bottom_y, w, screen_h - bottom_y);
         }
-        it.print(x + cell_w / 2, bottom_y + 1, id(clockos_font_xxs), selected ? COLOR_OFF : COLOR_ON,
-                 TextAlign::TOP_CENTER, labels[i]);
+        const int text_w = i == TAB_HISTORY ? w - 4 : w;
+        it.print(x + text_w / 2, bottom_y + 1, id(clockos_font_xxs), fg, TextAlign::TOP_CENTER, labels[i]);
+        if (i == TAB_HISTORY) {
+            const int dot_x = x + w - 4;
+            for (int v = 0; v < VIEW_COUNT; v++) {
+                const int dot_y = bottom_y + 2 + v * 3;
+                if (v == view) {
+                    it.filled_rectangle(dot_x, dot_y, 2, 2, fg);
+                } else {
+                    it.draw_pixel_at(dot_x, dot_y, fg);
+                }
+            }
+        }
     }

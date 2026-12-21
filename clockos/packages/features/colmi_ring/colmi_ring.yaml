@@ -1,9 +1,12 @@
 # Tools > Colmi Ring: connect to a Colmi smart ring (R02/R06/R10 family) and
 # show its battery, live heart rate and SpO2 measured on demand, and today's
 # history (steps, distance, calories and the 5-minute heart-rate log), and
-# last night's sleep (bed and wake time, light/deep/REM/awake minutes).
+# last night's sleep (bed and wake time, light/deep/REM/awake minutes), and
+# skin temperature (half-hourly, on rings that have the sensor).
 #
-# History (sleep included) is read when you press on the Today or Sleep tab. To read it every time the
+# History (sleep and temperature included) is read when you open the
+# Today/Sleep/Temp tab (again if the last read is over 15 minutes old), or
+# with a press there while it says "Not synced". To read it every time the
 # ring connects, turn on Settings > Ring auto sync (or the "Ring Auto Sync"
 # switch in Home Assistant).
 #
@@ -142,8 +145,8 @@ sensor:
       }
       return NAN;
 
-  # Replies from the ring's second service (sleep), in pieces; the lambda joins
-  # them and publishes last night to the sensors below. Older rings without
+  # Replies from the ring's second service (sleep, temperature), in pieces; the
+  # lambda joins them and publishes to the sensors below. Older rings without
   # this service just log a warning here.
   - platform: ble_client
     type: characteristic
@@ -156,7 +159,19 @@ sensor:
     update_interval: never
     lambda: |-
       namespace cr = clockos_colmi_ring;
-      if (cr::on_big_data(x.data(), x.size()) != cr::Update::SLEEP_DONE) {
+      const cr::Update u = cr::on_big_data(x.data(), x.size());
+      if (u == cr::Update::TEMPERATURE_DONE) {
+        const cr::TempDay &t = cr::state().temp;
+        if (!t.valid) {
+          ESP_LOGI("colmi_ring", "No temperature recorded");
+          return NAN;
+        }
+        ESP_LOGI("colmi_ring", "Skin temperature (%d days ago): latest %.1f C, %.1f-%.1f C", t.days_ago,
+                 cr::temp_celsius(t.latest), cr::temp_celsius(t.min), cr::temp_celsius(t.max));
+        id(clockos_colmi_ring_temperature).publish_state(cr::temp_celsius(t.latest));
+        return NAN;
+      }
+      if (u != cr::Update::SLEEP_DONE) {
         return NAN;
       }
       const cr::Night &n = cr::state().night;
@@ -226,6 +241,16 @@ sensor:
     state_class: total_increasing
     accuracy_decimals: 0
 
+  # Latest skin temperature, from the last sync (finger skin, so a few degrees
+  # below core body temperature)
+  - platform: template
+    id: clockos_colmi_ring_temperature
+    name: "Ring Skin Temperature"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+
 
   # Last night's sleep, from the last sync
   - platform: template
@@ -270,8 +295,8 @@ sensor:
 
 
 switch:
-  # Read today's history every time the ring connects (otherwise only on a
-  # press on the Today tab). Off by default.
+  # Read today's history every time the ring connects (otherwise only from the
+  # Today/Sleep/Temp tab). Off by default.
   - platform: template
     id: clockos_switch_colmi_ring_auto_sync
     name: "Ring Auto Sync"
@@ -319,8 +344,8 @@ script:
             - delay: 300ms
             - script.execute: clockos_script_colmi_ring_sync
 
-  # Read today's history: activity totals first, then the heart-rate log.
-  # Replies are parsed in colmi_ring.h as they arrive; each step gives up if
+  # Read today's history: activity totals first, then the heart-rate log, then
+  # sleep and skin temperature. Replies are parsed in colmi_ring.h as they arrive; each step gives up if
   # the ring stops answering.
   - id: clockos_script_colmi_ring_sync
     mode: single
@@ -371,8 +396,27 @@ script:
                       condition:
                         lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::SLEEP;'
                       timeout: 8s
+            # Then skin temperature, the same way. Rings without the sensor may
+            # not answer: that skips it and keeps the rest.
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::TEMPERATURE;'
+                then:
+                  - ble_client.ble_write:
+                      id: clockos_colmi_ring_client
+                      service_uuid: DE5BF728-D711-4E47-AF26-65E3012A5DC7
+                      characteristic_uuid: DE5BF72A-D711-4E47-AF26-65E3012A5DC7
+                      value: !lambda 'return clockos_colmi_ring::temperature_request();'
+                  - wait_until:
+                      condition:
+                        lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::TEMPERATURE;'
+                      timeout: 5s
             - lambda: |-
-                if (clockos_colmi_ring::syncing()) {
+                clockos_colmi_ring::state().last_sync_ms = millis();
+                if (clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::TEMPERATURE) {
+                  ESP_LOGI("colmi_ring", "No temperature reply (ring without the sensor?)");
+                  clockos_colmi_ring::skip_temperature();
+                } else if (clockos_colmi_ring::syncing()) {
                   ESP_LOGW("colmi_ring", "History sync timed out");
                   clockos_colmi_ring::fail_sync();
                 }

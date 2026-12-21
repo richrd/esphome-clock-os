@@ -70,7 +70,10 @@ switch:
     turn_on_action:
       - script.execute: clockos_script_feature_alarm_sound
     turn_off_action:
+      # Stop both halves of the sound loop: the repeat script may be mid-delay
+      # and would otherwise restart the sound after the alarm was silenced.
       - script.stop: clockos_script_feature_alarm_sound
+      - script.stop: clockos_script_feature_alarm_sound_repeat
       - rtttl.stop
 
 
@@ -153,7 +156,7 @@ script:
       - delay: 5s
       - if:
           condition:
-            switch.is_on: clockos_switch_feature_alarm_enabled
+            switch.is_on: clockos_switch_feature_alarm_active
           then:
             - script.execute: clockos_script_feature_alarm_sound_repeat
   - id: clockos_script_feature_alarm_sound_repeat
@@ -161,7 +164,7 @@ script:
       - delay: 1s
       - if:
           condition:
-            switch.is_on: clockos_switch_feature_alarm_enabled
+            switch.is_on: clockos_switch_feature_alarm_active
           then:
             - script.execute: clockos_script_feature_alarm_sound
 

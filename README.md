@@ -90,7 +90,8 @@ Every menu also starts with a `⏴ Back` item, left out of the tree below. The m
     │   ├── Turn off all lights
     │   ├── Floorplan
     │   ├── Calc
-    │   └── Joystick test (needs joystick)
+    │   ├── Joystick test (needs joystick)
+    │   └── Colmi Ring (opt-in: battery, live heart rate, SpO2, today's steps and heart-rate log, sleep and skin temperature from a Colmi smart ring)
     ├── Settings ⏵
     │   ├── Brightness [50.0]
     │   ├── Screen timeout [2.0]

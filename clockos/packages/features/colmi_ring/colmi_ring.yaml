@@ -1,0 +1,659 @@
+# Tools > Colmi Ring: connect to a Colmi smart ring (R02/R06/R10 family) and
+# show its battery, live heart rate and SpO2 measured on demand, and today's
+# history (steps, distance, calories and the 5-minute heart-rate log), and
+# last night's sleep (bed and wake time, light/deep/REM/awake minutes), and
+# skin temperature (half-hourly, on rings that have the sensor).
+#
+# History (sleep and temperature included) is read when you open the
+# Today/Sleep/Temp tab (again if the last read is over 15 minutes old), or
+# with a press there while it says "Not synced". To read it every time the
+# ring connects, turn on Settings > Ring auto sync (or the "Ring Auto Sync"
+# switch in Home Assistant).
+#
+# The ring is only connected while the page is open: the menu entry enables the
+# BLE client and starts a scan, and the interval below disconnects once the page
+# is left. That saves the ring's battery and leaves it free for its phone app.
+# The ring takes one connection at a time, so close the QRing app (or turn off
+# Bluetooth on the phone) while using this page.
+#
+# Which ring: by default the page connects to the first ring it hears whose name
+# looks like a Colmi ring ("R10_1A2B" and so on). To pin it to one ring, set
+# clockos_colmi_ring_mac in your device config to its address (Tools > BLE
+# Finder lists it).
+#
+# Readings are also published to Home Assistant as sensors. The "Ring Measure
+# Heart Rate" button takes a reading without the page: the clock connects in
+# the background, measures, publishes "Ring Heart Rate" and disconnects.
+# "Ring Status" says how it went (for example when the ring isn't worn).
+#
+# Protocol and state: colmi_ring.h. Page: colmi_ring.cpp.
+
+substitutions:
+  # 00:00:00:00:00:00 = connect to the first Colmi ring found
+  clockos_colmi_ring_mac: "00:00:00:00:00:00"
+
+
+esphome:
+  includes:
+    - "clockos/packages/features/colmi_ring/colmi_ring.h"
+  on_boot:
+    # Run after the BLE client's setup, which enables it. It stays off until
+    # the page is opened, so other scans (BLE Finder) don't connect to the ring.
+    priority: -100
+    then:
+      - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+
+
+globals:
+  # Set by the menu entry so the page starts fresh
+  - id: clockos_global_feature_colmi_ring_entered
+    type: bool
+    initial_value: 'false'
+
+
+esp32_ble_tracker:
+  id: clockos_ble_tracker
+  scan_parameters:
+    # No background scanning: pages start and stop it
+    continuous: false
+    duration: 10s
+    active: true
+    interval: 100ms
+    window: 30ms
+  on_ble_advertise:
+    - then:
+        - lambda: |-
+            // Auto-detect: adopt the first ring whose name looks like "R10_1A2B"
+            if (!clockos_colmi_ring::wanted() || id(clockos_colmi_ring_client).get_address() != 0) {
+              return;
+            }
+            const std::string name = x.get_name();
+            const bool colmi_name = name.size() >= 4 && name[0] == 'R' && isdigit((unsigned char) name[1])
+                                    && isdigit((unsigned char) name[2]) && name[3] == '_';
+            if (colmi_name || name.find("COLMI") != std::string::npos) {
+              char addr[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+              ESP_LOGI("colmi_ring", "Found ring %s (%s)", name.c_str(), x.address_str_to(addr));
+              id(clockos_colmi_ring_client).set_address(x.address_uint64());
+            }
+
+
+ble_client:
+  - id: clockos_colmi_ring_client
+    mac_address: ${clockos_colmi_ring_mac}
+    on_connect:
+      - lambda: 'ESP_LOGI("colmi_ring", "Connected");'
+      # Connected: no need to keep scanning
+      - esp32_ble_tracker.stop_scan:
+      - script.execute: clockos_script_colmi_ring_on_connect
+    on_disconnect:
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::state().measuring != 0;'
+          then:
+            - text_sensor.template.publish:
+                id: clockos_colmi_ring_status
+                state: "Disconnected while measuring"
+      - lambda: |-
+          ESP_LOGI("colmi_ring", "Disconnected");
+          clockos_colmi_ring::reset_connection();
+      # Still on the page: look for it again
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::state().page_open;'
+          then:
+            - esp32_ble_tracker.start_scan:
+                continuous: true
+
+
+sensor:
+  # Every reply from the ring arrives here; the lambda sorts them out and
+  # publishes to the sensors below. Its own value isn't used.
+  - platform: ble_client
+    type: characteristic
+    id: clockos_colmi_ring_rx
+    internal: true
+    ble_client_id: clockos_colmi_ring_client
+    service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+    characteristic_uuid: 6E400003-B5A3-F393-E0A9-E50E24DCCA9E
+    notify: true
+    update_interval: never
+    lambda: |-
+      namespace cr = clockos_colmi_ring;
+      switch (cr::on_notify(x.data(), x.size())) {
+        case cr::Update::BATTERY:
+          id(clockos_colmi_ring_battery).publish_state(cr::state().battery);
+          break;
+        // Live readings only update the page; Home Assistant gets the
+        // result when the measurement ends (clockos_script_colmi_ring_stop)
+        case cr::Update::ERROR:
+          ESP_LOGW("colmi_ring", "Reading error %d (is the ring being worn?)", cr::state().error);
+          break;
+        case cr::Update::STEP_FAILED:
+          ESP_LOGW("colmi_ring", "Ring refused a history request; skipping that part");
+          break;
+        case cr::Update::ACTIVITY_DONE:
+          ESP_LOGI("colmi_ring", "Today: %u steps, %u m, %u cal", (unsigned) cr::state().steps,
+                   (unsigned) cr::state().distance_m, (unsigned) cr::state().calories);
+          id(clockos_colmi_ring_steps).publish_state(cr::state().steps);
+          id(clockos_colmi_ring_distance).publish_state(cr::state().distance_m);
+          id(clockos_colmi_ring_calories).publish_state(cr::state().calories / 1000.0f);
+          break;
+        case cr::Update::HR_LOG_DONE: {
+          const cr::HrSummary hr = cr::hr_summary();
+          ESP_LOGI("colmi_ring", "Heart-rate log: %d-%d bpm, latest %d", hr.min, hr.max, hr.latest);
+          break;
+        }
+        default:
+          break;
+      }
+      return NAN;
+
+  # Replies from the ring's second service (sleep, temperature), in pieces; the
+  # lambda joins them and publishes to the sensors below. Older rings without
+  # this service just log a warning here.
+  - platform: ble_client
+    type: characteristic
+    id: clockos_colmi_ring_rx_big_data
+    internal: true
+    ble_client_id: clockos_colmi_ring_client
+    service_uuid: DE5BF728-D711-4E47-AF26-65E3012A5DC7
+    characteristic_uuid: DE5BF729-D711-4E47-AF26-65E3012A5DC7
+    notify: true
+    update_interval: never
+    lambda: |-
+      namespace cr = clockos_colmi_ring;
+      const cr::Update u = cr::on_big_data(x.data(), x.size());
+      // Home Assistant only gets today's temperature and the night that ended
+      // today; older data clears the sensors rather than passing for current.
+      if (u == cr::Update::TEMPERATURE_DONE) {
+        const cr::TempDay &t = cr::state().temp;
+        if (!t.valid) {
+          ESP_LOGI("colmi_ring", "No temperature recorded");
+        } else {
+          ESP_LOGI("colmi_ring", "Skin temperature (%d days ago): latest %.1f C, %.1f-%.1f C", t.days_ago,
+                   cr::temp_celsius(t.latest), cr::temp_celsius(t.min), cr::temp_celsius(t.max));
+        }
+        id(clockos_colmi_ring_temperature).publish_state(t.valid && t.days_ago == 0 ? cr::temp_celsius(t.latest) : NAN);
+        return NAN;
+      }
+      if (u != cr::Update::SLEEP_DONE) {
+        return NAN;
+      }
+      const cr::Night &n = cr::state().night;
+      if (!n.valid || n.days_ago != 0) {
+        if (n.valid) {
+          ESP_LOGI("colmi_ring", "No sleep last night (latest is from %d days ago)", n.days_ago);
+        } else {
+          ESP_LOGI("colmi_ring", "No sleep recorded");
+        }
+        id(clockos_colmi_ring_sleep_duration).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_deep).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_light).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_rem).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_awake).publish_state(NAN);
+        id(clockos_colmi_ring_sleep_times).publish_state("");
+        return NAN;
+      }
+      ESP_LOGI("colmi_ring", "Sleep: %d min asleep, deep %d, light %d, REM %d, awake %d",
+               n.asleep(), n.deep, n.light, n.rem, n.awake);
+      id(clockos_colmi_ring_sleep_duration).publish_state(n.asleep());
+      id(clockos_colmi_ring_sleep_deep).publish_state(n.deep);
+      id(clockos_colmi_ring_sleep_light).publish_state(n.light);
+      id(clockos_colmi_ring_sleep_rem).publish_state(n.rem);
+      id(clockos_colmi_ring_sleep_awake).publish_state(n.awake);
+      const int start = (n.start_min + 1440) % 1440;
+      char times[16];
+      snprintf(times, sizeof(times), "%02d:%02d-%02d:%02d", start / 60, start % 60, n.end_min / 60 % 24, n.end_min % 60);
+      id(clockos_colmi_ring_sleep_times).publish_state(times);
+      return NAN;
+
+  - platform: template
+    id: clockos_colmi_ring_battery
+    name: "Ring Battery"
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_heart_rate
+    name: "Ring Heart Rate"
+    unit_of_measurement: "bpm"
+    icon: "mdi:heart-pulse"
+    state_class: measurement
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_spo2
+    name: "Ring SpO2"
+    unit_of_measurement: "%"
+    icon: "mdi:water-percent"
+    state_class: measurement
+    accuracy_decimals: 0
+
+  # Today's totals, from the last history sync
+  - platform: template
+    id: clockos_colmi_ring_steps
+    name: "Ring Steps Today"
+    unit_of_measurement: "steps"
+    icon: "mdi:walk"
+    state_class: total_increasing
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_distance
+    name: "Ring Distance Today"
+    unit_of_measurement: "m"
+    device_class: distance
+    state_class: total_increasing
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_calories
+    name: "Ring Calories Today"
+    unit_of_measurement: "kcal"
+    icon: "mdi:fire"
+    state_class: total_increasing
+    accuracy_decimals: 0
+
+  # Latest skin temperature, from the last sync (finger skin, so a few degrees
+  # below core body temperature)
+  - platform: template
+    id: clockos_colmi_ring_temperature
+    name: "Ring Skin Temperature"
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+
+
+  # Last night's sleep, from the last sync
+  - platform: template
+    id: clockos_colmi_ring_sleep_duration
+    name: "Ring Sleep Duration"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_deep
+    name: "Ring Deep Sleep"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_light
+    name: "Ring Light Sleep"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_rem
+    name: "Ring REM Sleep"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: clockos_colmi_ring_sleep_awake
+    name: "Ring Awake Time"
+    unit_of_measurement: "min"
+    device_class: duration
+    icon: "mdi:sleep-off"
+    accuracy_decimals: 0
+
+
+switch:
+  # Read today's history every time the ring connects (otherwise only from the
+  # Today/Sleep/Temp tab). Off by default.
+  - platform: template
+    id: clockos_switch_colmi_ring_auto_sync
+    name: "Ring Auto Sync"
+    icon: "mdi:sync"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+
+script:
+  # Just connected: set the ring's clock (if ours is synced), ask for the battery,
+  # and read today's history if auto sync is on. The short delays let
+  # notifications get registered before replies arrive.
+  - id: clockos_script_colmi_ring_on_connect
+    mode: restart
+    then:
+      - delay: 1s
+      - if:
+          condition:
+            lambda: 'return id(clockos_time_sntp).now().is_valid() || id(clockos_time_ha).now().is_valid();'
+          then:
+            - ble_client.ble_write:
+                id: clockos_colmi_ring_client
+                service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                # The ring keeps local time, so its days start at local midnight
+                value: !lambda |-
+                  auto t = id(clockos_time_sntp).now();
+                  if (!t.is_valid()) t = id(clockos_time_ha).now();
+                  return clockos_colmi_ring::set_time_packet(t.year, t.month, t.day_of_month,
+                                                             t.hour, t.minute, t.second);
+            - delay: 300ms
+      - ble_client.ble_write:
+          id: clockos_colmi_ring_client
+          service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+          characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+          value: !lambda 'return clockos_colmi_ring::battery_packet();'
+      # Not when Home Assistant asked for a reading: that goes first
+      - if:
+          condition:
+            and:
+              - switch.is_on: clockos_switch_colmi_ring_auto_sync
+              - lambda: 'return !clockos_colmi_ring::state().remote;'
+          then:
+            - delay: 300ms
+            - script.execute: clockos_script_colmi_ring_sync
+
+  # Read today's history: activity totals first, then the heart-rate log, then
+  # sleep and skin temperature. Replies are parsed in colmi_ring.h as they
+  # arrive. A step the ring refuses or doesn't answer in time is skipped and
+  # the next one still runs.
+  - id: clockos_script_colmi_ring_sync
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return id(clockos_time_sntp).now().is_valid() || id(clockos_time_ha).now().is_valid();'
+          then:
+            - lambda: |-
+                auto t = id(clockos_time_sntp).now();
+                if (!t.is_valid()) t = id(clockos_time_ha).now();
+                clockos_colmi_ring::begin_sync(t.year, t.month, t.day_of_month, t.hour, t.minute);
+            - ble_client.ble_write:
+                id: clockos_colmi_ring_client
+                service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                value: !lambda 'return clockos_colmi_ring::activity_packet(0);'
+            - wait_until:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::ACTIVITY;'
+                timeout: 5s
+            - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::ACTIVITY);'
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::HR_LOG;'
+                then:
+                  - ble_client.ble_write:
+                      id: clockos_colmi_ring_client
+                      service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                      characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                      value: !lambda |-
+                        const auto &s = clockos_colmi_ring::state();
+                        return clockos_colmi_ring::hr_log_packet(s.sync_year, s.sync_month, s.sync_day);
+                  - wait_until:
+                      condition:
+                        lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::HR_LOG;'
+                      timeout: 8s
+                  - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::HR_LOG);'
+            # Sleep comes over the ring's second service, as one long reply
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::SLEEP;'
+                then:
+                  - ble_client.ble_write:
+                      id: clockos_colmi_ring_client
+                      service_uuid: DE5BF728-D711-4E47-AF26-65E3012A5DC7
+                      characteristic_uuid: DE5BF72A-D711-4E47-AF26-65E3012A5DC7
+                      value: !lambda 'return clockos_colmi_ring::sleep_request();'
+                  - wait_until:
+                      condition:
+                        lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::SLEEP;'
+                      timeout: 8s
+                  - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::SLEEP);'
+            # Then skin temperature, the same way. Rings without the sensor may
+            # not answer: that marks it unsupported, not failed.
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().sync == clockos_colmi_ring::Sync::TEMPERATURE;'
+                then:
+                  - ble_client.ble_write:
+                      id: clockos_colmi_ring_client
+                      service_uuid: DE5BF728-D711-4E47-AF26-65E3012A5DC7
+                      characteristic_uuid: DE5BF72A-D711-4E47-AF26-65E3012A5DC7
+                      value: !lambda 'return clockos_colmi_ring::temperature_request();'
+                  - wait_until:
+                      condition:
+                        lambda: 'return clockos_colmi_ring::state().sync != clockos_colmi_ring::Sync::TEMPERATURE;'
+                      timeout: 5s
+                  - lambda: 'clockos_colmi_ring::timed_out(clockos_colmi_ring::Sync::TEMPERATURE);'
+            # Only a sync where every part answered counts as recent; otherwise
+            # it's tried again the next time the history tab is opened
+            - lambda: |-
+                namespace cr = clockos_colmi_ring;
+                if (cr::syncing()) cr::fail_sync();  // shouldn't happen: every step has finished
+                const cr::State &s = cr::state();
+                if (s.sync == cr::Sync::DONE) {
+                  if (!s.sleep_unsupported && !s.temp_unsupported) cr::state().last_sync_ms = millis();
+                  ESP_LOGI("colmi_ring", "History sync done%s%s", s.sleep_unsupported ? " (no sleep data)" : "",
+                           s.temp_unsupported ? " (no temperature)" : "");
+                } else {
+                  ESP_LOGW("colmi_ring", "History sync: %d step(s) failed", s.sync_errors);
+                }
+          else:
+            - lambda: |-
+                ESP_LOGW("colmi_ring", "Can't sync history before the clock knows the time");
+                clockos_colmi_ring::fail_sync();
+
+  # Start a live measurement (type: 1 = heart rate, 3 = SpO2)
+  - id: clockos_script_colmi_ring_measure
+    mode: restart
+    parameters:
+      type: int
+    then:
+      - lambda: 'clockos_colmi_ring::begin_measure((uint8_t) type, millis());'
+      - text_sensor.template.publish:
+          id: clockos_colmi_ring_status
+          state: !lambda 'return type == clockos_colmi_ring::TYPE_SPO2 ? "Measuring SpO2" : "Measuring heart rate";'
+      - ble_client.ble_write:
+          id: clockos_colmi_ring_client
+          service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+          characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+          value: !lambda 'return clockos_colmi_ring::start_packet((uint8_t) type);'
+
+  # Stop the running measurement, if any
+  - id: clockos_script_colmi_ring_stop
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::state().measuring != 0;'
+          then:
+            - ble_client.ble_write:
+                id: clockos_colmi_ring_client
+                service_uuid: 6E40FFF0-B5A3-F393-E0A9-E50E24DCCA9E
+                characteristic_uuid: 6E400002-B5A3-F393-E0A9-E50E24DCCA9E
+                value: !lambda 'return clockos_colmi_ring::stop_packet(clockos_colmi_ring::state().measuring);'
+            # Publish the result (the median of the readings) and how it went
+            - lambda: |-
+                namespace cr = clockos_colmi_ring;
+                const cr::Result r = cr::end_measure();
+                const bool hr = r.type == cr::TYPE_HEART_RATE;
+                std::string status;
+                if (r.value > 0) {
+                  if (hr) {
+                    id(clockos_colmi_ring_heart_rate).publish_state(r.value);
+                  } else {
+                    id(clockos_colmi_ring_spo2).publish_state(r.value);
+                  }
+                  status = hr ? "Heart rate " + to_string(r.value) + " bpm" : "SpO2 " + to_string(r.value) + "%";
+                } else if (r.error != 0) {
+                  status = "No reading: wear the ring (error " + to_string(r.error) + ")";
+                } else {
+                  status = "No reading";
+                }
+                ESP_LOGI("colmi_ring", "Measurement done: %s", status.c_str());
+                id(clockos_colmi_ring_status).publish_state(status);
+
+  # Page left: stop any measurement, disconnect and stop scanning. If Home
+  # Assistant's measurement is running, leave that to finish and disconnect.
+  - id: clockos_script_colmi_ring_close
+    mode: single
+    then:
+      - lambda: 'clockos_colmi_ring::state().page_open = false;'
+      - if:
+          condition:
+            lambda: 'return !clockos_colmi_ring::state().remote;'
+          then:
+            - script.execute: clockos_script_colmi_ring_stop
+            - script.wait: clockos_script_colmi_ring_stop
+            - delay: 200ms
+            # The page may have been reopened, or Home Assistant asked for a
+            # reading, in the meantime: then keep the ring
+            - if:
+                condition:
+                  lambda: 'return !clockos_colmi_ring::wanted();'
+                then:
+                  - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+                  - esp32_ble_tracker.stop_scan:
+
+  # Home Assistant's "Ring Measure Heart Rate" button: connect (unless the page
+  # already has), measure, publish, and disconnect again (unless the page is open)
+  - id: clockos_script_colmi_ring_remote_measure
+    mode: single
+    parameters:
+      type: int
+    then:
+      - lambda: |-
+          clockos_colmi_ring::state().remote = true;
+          id(clockos_colmi_ring_client).set_enabled(true);
+      - if:
+          condition:
+            lambda: 'return id(clockos_colmi_ring_client).state() != esp32_ble_tracker::ClientState::ESTABLISHED;'
+          then:
+            - text_sensor.template.publish:
+                id: clockos_colmi_ring_status
+                state: "Connecting"
+            - esp32_ble_tracker.start_scan:
+                continuous: true
+            - wait_until:
+                condition:
+                  lambda: 'return id(clockos_colmi_ring_client).state() == esp32_ble_tracker::ClientState::ESTABLISHED;'
+                timeout: 30s
+            # Let the connect script set the time and read the battery first
+            - delay: 2s
+      - if:
+          condition:
+            lambda: 'return id(clockos_colmi_ring_client).state() == esp32_ble_tracker::ClientState::ESTABLISHED;'
+          then:
+            # A measurement from the page may already be running: wait for that one instead
+            - if:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().measuring == 0;'
+                then:
+                  - script.execute:
+                      id: clockos_script_colmi_ring_measure
+                      type: !lambda 'return type;'
+            - wait_until:
+                condition:
+                  lambda: 'return clockos_colmi_ring::state().measuring == 0;'
+                timeout: 60s
+          else:
+            - text_sensor.template.publish:
+                id: clockos_colmi_ring_status
+                state: "Ring not found (is the phone app connected?)"
+      - lambda: 'clockos_colmi_ring::state().remote = false;'
+      - if:
+          condition:
+            lambda: 'return !clockos_colmi_ring::wanted();'
+          then:
+            - lambda: 'id(clockos_colmi_ring_client).set_enabled(false);'
+            - esp32_ble_tracker.stop_scan:
+
+
+text_sensor:
+  # How the last connect or measurement went
+  - platform: template
+    id: clockos_colmi_ring_status
+    name: "Ring Status"
+    icon: "mdi:ring"
+
+  # Last night's bed and wake time, e.g. "23:14-07:02"
+  - platform: template
+    id: clockos_colmi_ring_sleep_times
+    name: "Ring Sleep Times"
+    icon: "mdi:bed-clock"
+
+
+button:
+  - platform: template
+    name: "Ring Measure Heart Rate"
+    icon: "mdi:heart-pulse"
+    on_press:
+      - script.execute:
+          id: clockos_script_colmi_ring_remote_measure
+          type: 1
+
+
+display:
+  - id: !extend clockos_display
+    pages:
+      - id: clockos_page_app_colmi_ring
+        lambda: !include "colmi_ring.cpp"
+
+
+graphical_display_menu:
+  id: clockos_menu_main
+  items:
+    - id: !extend clockos_menu_submenu_tools
+      items:
+        - type: command
+          text: ' Colmi Ring '
+          on_value:
+            then:
+                - display_menu.hide: clockos_menu_main
+                - lambda: |-
+                    id(clockos_global_knob_press_handled) = true;
+                    id(clockos_global_feature_colmi_ring_entered) = true;
+                    // Home Assistant may already have the ring connected and measuring
+                    if (id(clockos_colmi_ring_client).state() != esp32_ble_tracker::ClientState::ESTABLISHED) {
+                      clockos_colmi_ring::reset_connection();
+                    }
+                    clockos_colmi_ring::state().page_open = true;
+                    id(clockos_colmi_ring_client).set_enabled(true);
+                - esp32_ble_tracker.start_scan:
+                    continuous: true
+                - display.page.show: clockos_page_app_colmi_ring
+    - id: !extend clockos_menu_submenu_settings
+      items:
+        - type: command
+          text: !lambda |-
+            return std::string(" Ring auto sync [") + (id(clockos_switch_colmi_ring_auto_sync).state ? "ON" : "OFF") + "]";
+          on_value:
+            then:
+              - switch.toggle: clockos_switch_colmi_ring_auto_sync
+
+
+interval:
+  - interval: 500ms
+    then:
+      # Finish a measurement once it has enough readings, an error, or timed out
+      - if:
+          condition:
+            lambda: 'return clockos_colmi_ring::measure_finished(millis()) && !id(clockos_script_colmi_ring_stop).is_running();'
+          then:
+            - script.execute: clockos_script_colmi_ring_stop
+      # Disconnect once the page is no longer in front (hold-to-exit, Back, or
+      # the menu opened over it)
+      - if:
+          condition:
+            lambda: |-
+              return clockos_colmi_ring::state().page_open
+                     && (id(clockos_menu_main).is_active()
+                         || id(clockos_display).get_active_page() != id(clockos_page_app_colmi_ring));
+          then:
+            - script.execute: clockos_script_colmi_ring_close
